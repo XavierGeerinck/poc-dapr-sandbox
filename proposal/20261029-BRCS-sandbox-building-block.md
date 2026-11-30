@@ -801,7 +801,8 @@ in the same VM apart.
 
 **What a retry can return when the VM can't be used**
 - **410 `ERR_SANDBOX_LOST`,** from an owner that has seen that the record is `releasing`,
-  `released` or `lost`, or has been removed. That owner starts nothing and creates no sandbox.
+  `released` or `lost`, has been removed, or now has a different token. That owner starts nothing
+  and creates no sandbox.
 - **The *unreachable* error,** while the record is `active` (see **Unreachable is not lost**
   below). No sandbox is created, but the job may have started if only the reply was lost.
 
@@ -887,7 +888,7 @@ The record never holds job specs, output or credentials.
   For a renewal, the record must also have the new expiry.
 - **If the owner can't confirm the result,** it stops accepting calls for that sandbox and
   deactivates without releasing the VM. The one exception is a VM from a failed create, which it
-  releases. The next activation marks an `acquiring` record `lost`. If the record is `active` or
+  tries to release. The next activation marks an `acquiring` record `lost`. If the record is `active` or
   `releasing`, it takes over with a new owner ID and generation.
 - **State stores.** A store can be used with leases only if it supports transactions, ETags,
   create-if-absent writes and strongly consistent reads, and if a confirmed write survives
@@ -901,7 +902,7 @@ The record never holds job specs, output or credentials.
 |---|---|---|
 | none | Explicit create (create-if-absent) | `acquiring` |
 | `acquiring` | `Acquire` succeeded and its result is saved | `active` |
-| `acquiring` | `Acquire` failed or its outcome is unknown, its result can't be saved, or a new owner finds the record | `lost`, but only if that update is saved. An owner that holds a VM releases it. Any other leftover VM ends at its deadline |
+| `acquiring` | `Acquire` failed or its outcome is unknown, its result can't be saved, or a new owner finds the record | `lost`, but only if that update is saved. An owner that holds a VM tries to release it. Any leftover VM ends at its deadline |
 | `active` | Delete | `releasing`, written before `Release` is called |
 | `releasing` | The provider confirms that the VM is gone | `released` |
 | `releasing` | A new owner finds the record | Stays `releasing`. The new owner raises the generation, claims, and finishes the release |
@@ -963,10 +964,13 @@ leases when the lowest latency matters.
   happens even when the host was only full. A new owner never calls `Acquire` again for a record
   it finds in `acquiring`. Once the record is `lost`, retrying the same ID gets 410, so the
   caller creates a sandbox with a new ID.
-- **The last write was saved, but the owner couldn't confirm it.** The owner has released the VM,
-  but the record is `active`. The next owner tries to claim the VM. Calls, including a retried
-  create, get *unreachable* until the record is `lost`. No job can have started, because no token
-  was returned.
+- **The last write was saved, but the owner couldn't confirm it.** The record is `active`. The
+  old owner tries to release the VM, but that release may arrive late or never. The next owner
+  tries to claim the VM. No job can start before a create returns the token.
+  - **If the claim is confirmed,** create can return the token, and jobs can start. The provider
+    rejects a late release from the old owner.
+  - **If the claim can't be confirmed,** calls, including a retried create, get *unreachable*
+    until the record is `lost`.
 - **No replacement while the record exists.** During that time, phase 1 never creates a
   replacement VM under the same ID, and the recorded expiry never permits one.
 - **How long records are kept.** A record in a final state (`released` or `lost`) is kept for a
@@ -975,7 +979,11 @@ leases when the lowest latency matters.
   question*.
 - **After a record is removed,** even a delayed *create* can make a new sandbox with its ID and a
   new token. Its VM may overlap with an old VM left by a delayed `Acquire` or a stopped driver.
-  The old token is still never accepted for the new sandbox. Callers should never reuse IDs.
+  Callers should never reuse IDs.
+- **The old token after removal.** An owner that finds no record, or a record with a different
+  token, answers 410 `ERR_SANDBOX_LOST` to any call with the old token, including a delete. The
+  old token is never accepted for the new sandbox. An old owner that hasn't seen the removal might
+  not give this 410.
 
 **When an actor moves**
 1. The old owner sees that the sandbox has a lease, and detaches without releasing the VM. This
