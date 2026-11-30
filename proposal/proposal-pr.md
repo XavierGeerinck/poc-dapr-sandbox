@@ -28,7 +28,7 @@ The new features and the bug fix are only designed. None of this new work is bui
 **Status**
 - **Built:** the PoC, which has only disposable sandboxes without leases. The proposal says which parts are measured and which aren't.
 - **Not built:** leases, jobs, egress (outbound network rules), the runner, the phase 1 security requirements and monitoring, and all of phases 2 and 3.
-- **Gates:** none of the phase gates has been run. The PoC's benchmark results don't count as passing phase 0's gate, which has to be run in the PoC's new `dapr-sandbox` repository.
+- **Gates:** none of the phase gates has been run. The PoC's benchmark results don't count as passing phase 0's gate, which has to be run in the PoC's repository in `dapr-sandbox`, once it's ready.
 
 **Proof of concept**
 - [XavierGeerinck/poc-dapr-sandbox](https://github.com/XavierGeerinck/poc-dapr-sandbox):

@@ -932,8 +932,9 @@ The record never holds job specs, output or credentials.
   - **Redis.** This comes from reading the code, not from a test. The
     [Redis store in components-contrib v1.19.0](https://github.com/dapr/components-contrib/blob/v1.19.0/state/redis/redis.go)
     accepts an update with an old ETag when the key is missing. A key created again can also get the
-    same ETag. Its transactions don't support create-if-absent writes. So as it works today, it
-    can't be used with leases.
+    same ETag. Its transactions ignore the first-write option, so they don't provide the supported
+    create-if-absent write that leases need. Dapr's actor state path uses transactions. So as these
+    work today, Redis can't be used with leases.
 - **New work.** Dapr's actor state path has no create-if-absent option today, and its reads don't
   ask for strong consistency. Phase 1 has to add both, and some stores may need changes too.
 
@@ -1113,7 +1114,9 @@ sequenceDiagram
   only ever moves the recorded expiry later.
 - **The provider enforces the deadline** on its own clock, even when daprd is down. It may kill the
   VM late, by a documented margin, but never early. A stopped or frozen driver can't do this itself,
-  as explained below. If VMs end with the driver, they may end early when it stops.
+  as explained below. If VMs end with the driver, they may end early when it stops. Whether a
+  restarted driver may end an old leased VM early is an *open question* (see **How VMs end on time
+  when the driver stops** under **Open questions** below).
 - **Token and fencing checks never compare clocks.** The recorded expiry is used only for reporting
   and cleanup. It never permits a replacement while the record exists, under the condition in **No
   replacement while the record exists** above. **After a record is removed** above says what can
@@ -1137,7 +1140,8 @@ sequenceDiagram
   sandboxes use the new configuration. Leased VMs keep the old one until they end, and count towards
   `maxSandboxesPerHost`. Turning `leases` off is an *open question*, below.
 - **After a driver restart,** it never reattaches leased VMs. They can't be claimed or used again.
-  This doesn't depend on the configuration.
+  This doesn't depend on the configuration. Whether it may end them early is an *open question* (see
+  **How VMs end on time when the driver stops** under **Open questions** below).
 
 **`Reconcile`,** for providers that support leases or persistence:
 - It covers only instances on the calling host.
@@ -1158,7 +1162,7 @@ sequenceDiagram
 | The actor's placement stream drops | Survives. Calls may fail until it recovers |
 | daprd restarts while the driver and its VMs keep running | Must survive. Calls that need this host fail until it returns |
 | Planned removal of the VM's host | The host takes no new sandboxes and waits up to a drain limit. Jobs that outlast the limit fail. How the shutdowns are coordinated is an *open question* |
-| The driver stops or restarts | Can't be claimed or used again, even after `Init`. It becomes `lost` as in the state table. VMs must end with the driver or at their deadline. When the PoC driver starts, it deletes leftover VMs only for the components it restores |
+| The driver stops or restarts | Can't be claimed or used again, even after `Init`. It becomes `lost` as in the state table. VMs must end with the driver or at their deadline. Whether a restarted driver may end an old leased VM early is an *open question* (see **How VMs end on time when the driver stops** under **Open questions** below). When the PoC driver starts, it deletes leftover VMs only for the components it restores |
 | The VM's host crashes | Can't be used again, and the job isn't retried. It becomes `lost` as in the state table |
 | The state store is down | The VM runs until its deadline. Creates, deletes, renewals and takeovers fail. An owner that can't confirm a write also stops accepting calls, so every call to that sandbox can fail until a new owner takes over |
 
@@ -1175,7 +1179,8 @@ something the owner reports. It isn't one of the record's states.
 
 **Open questions** for phase 1 (each an *open question*):
 - **How VMs end on time when the driver stops:** with the driver, or through a separate watchdog.
-  A frozen driver hasn't exited, so ending VMs when the driver exits isn't enough.
+  A frozen driver hasn't exited, so ending VMs when the driver exits isn't enough. May a restarted
+  driver end an old leased VM, which can no longer be used, before its deadline?
 - **How hosts are identified.** Phase 1 has to prove whether a pod that keeps its identity across
   a daprd container restart can serve as the host ID. Whatever the form, the ID must be unique to
   the host pod, as described above.
@@ -1701,9 +1706,10 @@ this work is built.
   driver stops, for example if it is killed. A restarted driver destroys leftovers only for the
   components it restores. For any other component, that happens at the next `Init` (see
   [Lost sandboxes](#lost-sandboxes)). Phase 1 promises only that leased VMs end with the driver or
-  at their deadline, and can't be claimed or used after a driver restart. How it ends them is an
-  *open question* (see [Phase 1: leases and ownership](#phase-1-leases-and-ownership)). Addressed in
-  phase 1.
+  at their deadline, and can't be claimed or used after a driver restart. How it ends them,
+  and whether a restarted driver may end an old leased VM early, are *open questions* (see **How VMs
+  end on time when the driver stops** under **Open questions** in
+  [Phase 1: leases and ownership](#phase-1-leases-and-ownership)). Addressed in phase 1.
 - **Smaller gaps** found in the PoC's reviews and not fixed are listed in
   [`docs/poc-known-gaps.md`](https://github.com/XavierGeerinck/poc-dapr-sandbox/blob/main/docs/poc-known-gaps.md).
   The phases cover only a few of these, such as the security review of the ACL change (phase 0) and
@@ -1876,16 +1882,21 @@ job and a Dapr job. "By its deadline" allows for the provider's documented margi
      Before any newer claim, the replaced owner's calls, including `Release`, reach the provider,
      and it rejects them because their owner was replaced. Calls that fail because the host can't
      be reached don't count. The VM isn't affected.
-6. **Deadlines and driver restarts.** There are four separate runs. In each one, delayed renewals
+6. **Deadlines and driver restarts.** There are five separate runs. In each one, delayed renewals
    can't extend the VM's deadline past its sandbox's maximum lifetime.
    - **daprd is stopped.** The VM ends at its deadline or within the documented margin after it, and
      never earlier.
    - **The driver is frozen.** The same applies.
    - **The driver is killed, and isn't restarted.** The VM ends when the driver does, or at its
      deadline or within the margin after it. It isn't killed early for any other reason.
-   - **The driver is killed and restarted, followed by `Init`.** If the chosen mechanism allows it,
-     a leased VM with a running Dapr job still exists at that point. Either way, no old VM can be
-     claimed or used, and retried Starts never run the job again. Any old VM ends by its deadline.
+   - **The driver is killed and restarted, before `Init`.** Before any later `Init`, the test tries
+     claims, calls with the old values and retried Starts. If the chosen mechanism and any allowed
+     cleanup permit it, a leased VM with a running Dapr job still exists when they are tried. Either
+     way, no old VM can be claimed or used, and retried Starts never run the job again. Any old VM
+     ends by its deadline. Whether an early end is allowed must be settled before this run. The run
+     checks that answer.
+   - **The driver is killed and restarted, after `Init`.** In a separate run, the same checks are
+     made after `Init`, with the same VM condition and results.
 7. **Host loss and failed creates**
    - **The VM's host is killed.** The controller reports that the runner or its sandbox was lost,
      and whether the stop was confirmed. It doesn't report that a particular GitHub job failed
@@ -1921,8 +1932,9 @@ job and a Dapr job. "By its deadline" allows for the provider's documented margi
     returns that write or a newer one. A confirmed write survives failover. When two updates use the
     same ETag at once, only one succeeds, and the stale one changes nothing. Transactions are
     atomic. Updates and removals delayed until after a record is removed change nothing. This is
-    tested while no record exists, and again after the ID is reused. If the store's ETags can
-    repeat, the new record must have the same ETag as the old one when the stale write arrives.
+    tested after removal, whether or not a marker remains, and again after the ID is reused. If the
+    chosen method can still give the new record the old ETag, the test makes them match before the
+    stale write arrives.
 12. **Competing owners.** When two owners use the same generation, the host accepts only one owner
     ID. An owner that learns it was replaced stops accepting calls. It doesn't release the VM,
     except after a failed create. Even then, the provider rejects the release if a new owner has
@@ -1957,10 +1969,11 @@ job and a Dapr job. "By its deadline" allows for the provider's documented margi
       state. They are removed after, and never before, their retention time has passed.
     - Failed creates are limited as documented.
     - When leases are turned on or off, when hosts have different settings during a rollout, and
-      when a component name is reused, no VM is created for an ID while its record exists, except by
-      the create that wrote the record. Turning leases on never gives an ID a leased VM while its
-      unleased VM is still running. If one of these changes isn't allowed, it is rejected before it
-      can do either.
+      when a component name is reused, no VM is created for an ID while its record exists, except
+      for the one VM made by the original `Acquire` of the create that wrote the record. A retried
+      create or a new owner never makes another. Turning leases on never gives an ID a leased VM
+      while its unleased VM is still running. If one of these changes isn't allowed, it is rejected
+      before it can do either.
 
 **Phase dependencies.** Phase 1 depends on phase 0. Phase 2 builds on phase 1's ownership rules,
 and phase 3 on phase 2's persistent lifecycle. A later phase never holds up an earlier one.
