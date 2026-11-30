@@ -59,7 +59,6 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -78,6 +77,7 @@ use tracing::{debug, info, warn};
 
 use crate::backend::{BackendError, ExecResult, ExecSpec, OUTPUT_CAP, Result, VmBackend};
 use crate::config::Config;
+use crate::ids::SessionIds;
 
 /// Longest microsandbox home that works: microsandbox puts each VM's
 /// control socket at `<home>/run/sandboxes/<24 hex>/control.sock` (the home
@@ -398,7 +398,7 @@ pub struct MicrosandboxBackend {
     home: PathBuf,
     /// Never held across an await.
     vms: Mutex<HashMap<String, Arc<Vm>>>,
-    session_seq: AtomicU64,
+    session_ids: SessionIds,
     last_prepare: Mutex<Option<PrepareTimings>>,
 }
 
@@ -462,7 +462,7 @@ impl MicrosandboxBackend {
             local,
             home: msb_home,
             vms: Mutex::new(HashMap::new()),
-            session_seq: AtomicU64::new(0),
+            session_ids: SessionIds::default(),
             last_prepare: Mutex::new(None),
         })
     }
@@ -1045,7 +1045,7 @@ impl VmBackend for MicrosandboxBackend {
             return Err(self.lost(name, &vm.sandbox, true).await);
         }
 
-        let id = format!("s{}", self.session_seq.fetch_add(1, Ordering::Relaxed) + 1);
+        let id = self.session_ids.next_id();
         // Register only if the VM was not destroyed meanwhile.
         let vms = self.lock_vms();
         match vms.get(name) {

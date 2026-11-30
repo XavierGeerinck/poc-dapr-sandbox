@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::backend::{ExecSpec, VmBackend};
 use crate::config::Config;
+use crate::ids::random_part;
 use crate::microsandbox_backend::MicrosandboxBackend;
 use crate::pool::{template_name, vm_name, vm_prefix};
 
@@ -54,7 +55,7 @@ pub async fn run(image: &str, msb_home: PathBuf) -> bool {
     };
     println!("  backend init       {:9.1} ms", ms(start.elapsed()));
     let template = template_name(COMPONENT);
-    let vm = vm_name(COMPONENT, 1);
+    let vm = vm_name(COMPONENT, &random_part(), 1);
     let result = steps(&b, image, &template, &vm).await;
     // Clean up whatever exists, also after a failure.
     if let Ok(left) = b.list(&vm_prefix(COMPONENT)).await {

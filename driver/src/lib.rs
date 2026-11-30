@@ -9,6 +9,7 @@
 
 pub mod backend;
 pub mod config;
+pub mod ids;
 #[cfg(feature = "microsandbox")]
 pub mod microsandbox_backend;
 pub mod persist;

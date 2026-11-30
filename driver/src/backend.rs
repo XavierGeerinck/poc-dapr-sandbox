@@ -152,6 +152,7 @@ pub mod fake {
 
     use super::{BackendError, ExecResult, ExecSpec, Result, VmBackend};
     use crate::config::Config;
+    use crate::ids::SessionIds;
 
     /// Replaces the built-in command emulation of [`FakeBackend::exec`].
     pub type ExecHandler = Arc<dyn Fn(&str, &ExecSpec) -> Result<ExecResult> + Send + Sync>;
@@ -168,7 +169,7 @@ pub mod fake {
         execs: Option<Vec<(String, ExecSpec)>>,
         destroyed: Vec<String>,
         sessions: HashSet<(String, String)>,
-        session_seq: u64,
+        session_ids: SessionIds,
 
         spawn_delay: Duration,
         destroy_delay: Duration,
@@ -518,8 +519,7 @@ pub mod fake {
             if !st.vms.contains(name) {
                 return Err(BackendError::NotFound(format!("unknown VM {name:?}")));
             }
-            st.session_seq += 1;
-            let id = format!("s{}", st.session_seq);
+            let id = st.session_ids.next_id();
             st.sessions.insert((name.to_string(), id.clone()));
             Ok(id)
         }

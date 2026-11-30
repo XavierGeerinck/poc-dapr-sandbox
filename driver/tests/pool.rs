@@ -345,9 +345,9 @@ async fn startup_reaps_leftovers() {
     }
     assert!(!destroyed.contains(&other));
     assert!(fake.vms().contains(&other));
-    // New names never reuse a leftover's number.
+    // New VMs never reuse a leftover's name.
     for (n, _) in fake.spawned() {
-        assert!(n > left[0], "{n} reuses a leftover number");
+        assert!(!left.contains(&n), "{n} reuses a leftover's name");
     }
     p.shutdown().await;
 }
@@ -544,10 +544,15 @@ async fn replacement_waits_for_the_previous_pool() {
     // The old pool's late VMs were destroyed, and the new pool numbered past
     // them instead of reusing their names.
     let destroyed = fake.destroyed();
-    for n in [vm_name("comp", 0), vm_name("comp", 1)] {
-        assert!(destroyed.contains(&n), "{n} not destroyed: {destroyed:?}");
+    let spawned: Vec<String> = fake.spawned().into_iter().map(|(n, _)| n).collect();
+    let (old_vms, new_vms) = spawned.split_at(2);
+    for n in old_vms {
+        assert!(destroyed.contains(n), "{n} not destroyed: {destroyed:?}");
+        assert!(!new_vms.contains(n), "{n} reused");
     }
-    assert_eq!(fake.vms(), vec![vm_name("comp", 2)]);
+    assert_eq!(fake.vms(), new_vms);
+    assert_eq!(new_vms.len(), 1);
+    assert!(new_vms[0].ends_with("-000002"), "{new_vms:?}");
     assert_eq!(fake.prepared().len(), 2);
     new.shutdown().await;
 }
@@ -588,13 +593,16 @@ async fn names_are_valid() {
         assert!(re.is_match(&template_name(c)), "{c}");
         assert!(re.is_match(&format!("{}tpl", prefix)), "{c}");
         for i in [0, 1, 999_999, 1_000_000, u64::MAX] {
-            let n = vm_name(c, i);
+            let n = vm_name(c, "0123456789abcdef", i);
             assert!(re.is_match(&n), "{n}");
             assert!(n.starts_with(&prefix));
         }
     }
     // sha256("comp") = f562267f...
-    assert_eq!(vm_name("comp", 7), "dsb-f562267f-000007");
+    assert_eq!(
+        vm_name("comp", "0123456789abcdef", 7),
+        "dsb-f562267f-0123456789abcdef-000007"
+    );
     assert_eq!(vm_prefix("comp"), "dsb-f562267f-");
     assert_eq!(template_name("comp"), "dsb-f562267f");
 }
