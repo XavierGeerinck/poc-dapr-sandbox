@@ -38,7 +38,7 @@ optional capabilities:
   component asks for the ones it needs, and its provider must support them.
 
 The PoC has only the disposable lifecycle without leases. Leases, the persistent lifecycle and
-the capabilities are *designed*. The Design section describes them.
+the capabilities are *designed*. The [Design](#design) section describes them.
 
 | Use case | Lifecycle | Capabilities | Status |
 |---|---|---|---|
@@ -213,7 +213,7 @@ Each phase has its own gate, and its work carries the status labels defined in t
   - **The suspend capability,** which replaces the earlier idea of saving and restoring a
     sandbox to the binary store.
 
-The Lifecycles subsection of the Design section describes the lifecycles and capabilities.
+[Lifecycles](#lifecycles) and [Capabilities](#capabilities) describe these in detail.
 
 ### Not in scope (future work)
 
@@ -340,9 +340,20 @@ The Lifecycles subsection of the Design section describes the lifecycles and cap
 
 ### Design
 
+**What is built, and what is planned**
+- **The PoC.** The sections from [User-facing shape](#user-facing-shape) to
+  [Operational requirements](#operational-requirements) describe the PoC (*built*), except where
+  something is marked as proposed or as future work. They cover disposable sandboxes without
+  leases.
+- **What is *measured*.** The results cover only paths (a) to (d), `python3 -c 'print(1)'` on a
+  new ID, and an import turn in a session on a new ID (see
+  [Acceptance Criteria](#acceptance-criteria)). The rest of the PoC is *built, not measured*.
+- **What is planned.** The sections from [Lifecycles](#lifecycles) up to
+  [Known limitations](#known-limitations) describe what comes next. Each starts with its status.
+
 #### User-facing shape
 
-A sandbox component, fast profile:
+A sandbox component for disposable sandboxes without leases:
 
 ```yaml
 apiVersion: dapr.io/v1alpha1
@@ -392,8 +403,7 @@ The PoC's microVM driver adds one key of its own: `warmupCommand`. It is off by 
 Different environments are different components. A dependency can come from three places:
 1. **The image.** Built with a normal Dockerfile.
 2. **The template snapshot.** `setup` runs once, before the snapshot.
-3. **Runtime installs by the sandbox itself.** In the fast profile they are lost on
-   deactivation.
+3. **Runtime installs by the sandbox itself.** In the PoC they are lost on deactivation.
 
 #### API (alpha)
 
@@ -476,7 +486,8 @@ So each sandbox component becomes the actor type
    - **A component close or remove RPC**, so that a driver learns that a component went away.
      Today the PoC's driver keeps a removed component's warm pool, across driver restarts,
      until its state file is deleted.
-   - **A capacity and stats RPC.**
+   - **A capacity and stats RPC.** Phase 1 proposes one (see
+     [Proposed driver contract changes](#proposed-driver-contract-changes)).
 3. **Internal actor target** (`pkg/actors/targets/sandbox`), one actor type per sandbox
    component:
    - **Activation:** `Acquire` from the driver, bounded at 60 s. Past that bound, or when the
@@ -519,27 +530,10 @@ So each sandbox component becomes the actor type
 - **BOOT (path d).** With `template: none`, every VM boots from the image.
 - **Warm exec (path b).** An exec on an existing ID goes straight to its VM.
 
-#### Two profiles
-
-**Fast profile** (functions, AI agents). Built in the PoC.
-- A fixed environment per component, a template snapshot and a warm pool.
-- The VM is thrown away on deactivation.
-
-**Flexible profile** (notebooks). Proposed for phase 2; not in the PoC.
-- **Per-sandbox spec.** An explicit create, `PUT /v1.0-alpha1/sandboxes/{component}/{id}` with a
-  spec, for a custom image or resources. The spec is stored in actor state, so any pod can
-  reactivate the sandbox.
-- **Runtime package installs** that survive deactivation, through the save and restore below.
-- **Save and restore.** On deactivation, a full VM save (disk and memory) to the binary store;
-  on activation, a restore from it.
-- **Caveats:**
-  - open network connections do not survive;
-  - a restore on a different CPU type may fail, in which case it falls back to a disk-only
-    restore.
-
 #### Lost sandboxes
 
-Dapr halts actors whenever placement changes for them:
+This section describes the PoC, which has no leases. Dapr halts actors whenever placement changes
+for them:
 - the placement stream drops;
 - the hash ring moves because a host pod joins or leaves, for example on scale-out, a rolling
   update or a failed health check.
@@ -571,6 +565,31 @@ Dapr halts actors whenever placement changes for them:
   connection drops before the response arrives. See
   [`docs/poc-known-gaps.md`](https://github.com/XavierGeerinck/poc-dapr-sandbox/blob/main/docs/poc-known-gaps.md).
 
+**PoC behaviour that phase 1 must handle**
+
+A moved call is cancelled after the drain timeout (above), so a long job can't be one `Exec`
+call. The facts below mean that it can't be a background process either.
+[Phase 1: leases and ownership](#phase-1-leases-and-ownership) is designed around them.
+- **Halting an actor releases its VM.** `HaltAll` and `HaltNonHosted` remove the actors and
+  release their VMs in the background (`pkg/actors/targets/sandbox/factory.go`).
+- **Only calls delay idle cleanup.** A call that is waiting or running keeps the sandbox, and the
+  idle period starts again when each call ends. A background process doesn't count, so its VM is
+  released once the idle timeout passes without a call.
+- **After a daprd restart, `Reconcile` starts with an empty list.** daprd lists only the instances
+  held by active actors. The contract lets a driver release everything that isn't listed. The
+  PoC's microVM driver keeps an unlisted VM for 60 s after handing it out
+  (`driver/src/pool.rs`).
+- **Every `Init` replaces the pool.** In the PoC's microVM driver, `Init` destroys the component's
+  old VMs, even when the configuration is unchanged (`driver/src/service.rs`). daprd calls `Init`
+  when it starts, before any `Reconcile`. With this driver, `Init` therefore ends any VMs left
+  from before the restart, so protecting them in `Reconcile` alone wouldn't be enough.
+- **VMs are started detached,** whether they are booted or restored, so a VM doesn't end just
+  because the driver process does.
+  - On SIGTERM, the driver tries to destroy its VMs before it exits, and its shutdown wait is
+    bounded. If it is killed, they may outlive it.
+  - When it starts again, it destroys leftover VMs of each component it restores from its state
+    files. For any other component, it does so at the next `Init`.
+
 #### Full hosts
 
 **Caller-chosen IDs.** Hashing pins an ID to one host. If that host is at
@@ -592,7 +611,8 @@ Dapr halts actors whenever placement changes for them:
 - **One driver process per daprd.** The driver's `Reconcile` releases every VM of a component
   that the calling daprd does not list, so two daprds sharing one driver (one socket folder)
   destroy each other's sandboxes.
-- **Other drivers.** Firecracker and Cloud Hypervisor drivers would implement the same contract.
+- **Other drivers** (proposed, not built). Firecracker and Cloud Hypervisor drivers would
+  implement the same contract.
 
 #### Upstream changes in the PoC branch
 
@@ -681,11 +701,328 @@ and b0ce41dac).**
   virtualization. It works, but its latency does not represent a real host (see
   [Acceptance Criteria](#acceptance-criteria)).
 
+#### Lifecycles
+
+**Status.** The disposable lifecycle without leases is the PoC: *measured* for the workloads
+listed at the start of [Design](#design), *built, not measured* for the rest. Leases are
+*designed* (phase 1). The persistent lifecycle is *designed* in outline only (phase 2).
+
+A sandbox's **lifecycle** says what ends it. A **lease** lets a VM outlive its actor until an
+expiry time, which the caller can extend by renewing the lease.
+
+- **Disposable**
+  - **Without a lease,** the VM is discarded on delete or when idle, and is lost when the actor
+    moves, as in the PoC.
+  - **With a lease,** the VM is discarded on delete or when the lease ends. The idle timeout
+    doesn't apply to it.
+- **Persistent.** The sandbox exists until an explicit delete. Deactivating its actor never
+  deletes it. Its compute may stop and start, and what survives depends on its capabilities.
+
+Phase 2 delivers the basic persistent lifecycle: explicit create and delete, plus per-sandbox
+settings (image and resources). Phase 1 uses only the component's settings.
+
+#### Capabilities
+
+**Status: designed.** Nothing in this section is built, and the capabilities of phases 2 and 3
+are designed in outline only. The present tense describes the plan, except for today's behaviour.
+
+A **capability** is an optional feature that a component can require and a provider can support.
+- **The component's metadata declares what it needs.** The proposed key is `capabilities`, for
+  example `egress,jobs,leases`.
+- **The provider reports what it supports** through `Features`.
+- **Today, daprd doesn't read `Features` for sandboxes.** The RPC is in the contract, but daprd's
+  Go interface for drivers (`pkg/components/sandbox/sandbox.go`) has no such method, so reading it
+  is new work.
+- **daprd refuses to load a component whose needs are not met.** The error names each missing
+  capability.
+- **A provider that reports nothing supports only the core,** which means none of the capabilities
+  below.
+
+| Capability | Adds | Phase |
+|---|---|---|
+| `egress` | Outbound network, denied unless allowed by rule | 1 |
+| `jobs` | Background processes with status, output and cancel | 1 |
+| `leases` | A disposable VM that outlives its actor for a limited time | 1 |
+| `disk` | A disk that outlives the VM and has one writer at a time | 2 |
+| `endpoint` | A private, authenticated address for a port in the sandbox | 2 |
+| `suspend` | Saving and resuming memory and disk | 3 |
+
+#### Phase 1: jobs
+
+**Status: designed.** Nothing in this section is built, and no result covers it. The present tense
+describes the plan.
+
+A **job** is a process that the provider starts inside the VM. It isn't tied to one call, so it
+keeps running between calls. There are four operations. Their routes are proposed, and sit under
+`/v1.0-alpha1/sandboxes/{component}/{sandboxId}`:
+
+| Operation | Proposed route | Behaviour |
+|---|---|---|
+| Start | `PUT /jobs/{jobId}` | Takes a `jobId` chosen by the caller and a command spec. Returns at once. It never creates a sandbox or changes its lease. The same `jobId` and spec return the same job. The same `jobId` with a different spec is a conflict (proposed error: 409 `ERR_SANDBOX_JOB_CONFLICT`). |
+| Get | `GET /jobs/{jobId}` | Returns running, exited (with its exit code) or cancelled. |
+| Read output | `GET /jobs/{jobId}/output` | Takes a byte offset, and returns a bounded chunk and the next offset. The provider keeps a bounded buffer, and the response says if older output was dropped. |
+| Cancel | `POST /jobs/{jobId}/cancel` | Kills the process tree. Idempotent. |
+
+**Limits**
+- **One job per sandbox** in phase 1, and only while the sandbox is leased. In phase 1, a
+  component that needs `jobs` therefore needs `leases` too.
+- **`Exec` still works** while the job runs.
+
+**The activation token is required.** Every job, lease and `Exec` call to a leased sandbox must
+carry its activation token, and so must its delete. `expectedActivation`, which is optional in
+the PoC's `Exec` and missing from its delete, becomes required in these calls. It is proposed as
+a new field wherever it doesn't exist yet.
+
+**Safe retries.** Two rules work together to stop a retried Start from running a job twice:
+1. While the VM is alive, the provider recognises a repeated `jobId`.
+2. Once the VM is gone, the old token gets 410 `ERR_SANDBOX_LOST`, because any new sandbox has a
+   different token. The retry creates nothing.
+
+Neither rule is enough alone. The first ends with the VM, and the second can't tell two starts
+in the same VM apart.
+
+**What "never runs twice" covers.** It covers only retries of Start with the same activation
+token, and not `Exec`. Dapr can't stop a caller from creating a new sandbox and starting the job
+there.
+
+**Comparing specs.** The provider compares a keyed hash (a hash that can only be computed with a
+secret key) of each spec. Neither the spec nor its secrets are stored in the actor state.
+
+**When the job ends,** the VM stays until delete or lease expiry, so that the caller can collect
+the result. The caller is expected to delete the sandbox afterwards.
+
+#### Phase 1: leases and ownership
+
+**Status: designed.** Nothing in this section is built, and no result covers it. The present tense
+describes the plan. Three parts are an *open question*, listed under **Open questions** below.
+
+The aim is for a leased VM to keep running when its actor moves. Once a new owner's claim is
+confirmed, the VM's host rejects state-changing calls and job reads from older owners. An
+**owner** is the daprd that runs the sandbox's actor. During a move or a network partition, an
+old owner may not know that it has been replaced.
+
+**Three values, which are not interchangeable**
+- **Activation token:** identifies the VM. It stays the same when the actor moves but the VM
+  survives, so `expectedActivation` keeps working. A new VM gets a new token.
+- **Generation:** a number that identifies the actor's owner. It goes up each time a new owner
+  takes over.
+- **Lease expiry:** how long the VM may live without a renewal.
+
+**Two mechanisms**
+- **Compare-and-swap:** an update that succeeds only if the stored value hasn't changed since it
+  was read. Here it compares the record's ETag, the store's version tag for it.
+- **Fencing:** rejecting calls from an owner that has been replaced, even if it doesn't know
+  that. Here the VM's host rejects an older generation.
+
+**The record.** Only leased and persistent sandboxes have one. It is in the host app's actor state
+store. A component that enables neither leases nor persistence makes no state-store calls per
+sandbox. The record holds:
+- the sandbox ID, activation token and generation;
+- the creator's app ID and namespace;
+- the instance ID and the **host locator**, which says where to reach the VM's host;
+- the lease expiry;
+- a state: `acquiring`, `active`, `releasing` or `lost`.
+
+Every update is a compare-and-swap on the record's ETag. The record never holds job specs, output
+or credentials. A state store without ETag support can't be used with leases.
+
+**Creating a leased sandbox**
+
+Only an explicit create with a lease duration makes a leased sandbox. `Exec` and job calls never
+do. The proposed route is `PUT /v1.0-alpha1/sandboxes/{component}/{sandboxId}`, with a
+`leaseDuration`. The caller chooses the ID, so it can retry a create whose response it lost.
+
+Every sandbox on a component with `leases` enabled is leased. Use a separate component without
+leases when the lowest latency matters.
+
+1. The owner writes an `acquiring` record, only if no record exists. It has a new activation
+   token, generation 1 and the intended host.
+2. It calls `Acquire` with those values and the lease duration (and the maximum lifetime, see
+   **Renewal and expiry**).
+3. It writes the instance ID, host locator and expiry, and sets the state to `active`.
+4. Only then does it return the token to the caller. No job can start before this.
+
+**When create doesn't go to plan**
+- **Retried create.** While the sandbox is `active`, the same creator gets the existing sandbox
+  and its token back. No other app does.
+- **Failed create.** A new owner that finds an `acquiring` record marks it `lost` with a
+  compare-and-swap. It doesn't call `Acquire` again. The caller then creates a sandbox with a new
+  ID. If the old owner is still running, its write fails and it releases its VM. Any other
+  leftover VM ends at its deadline.
+- **IDs are not reused for a replacement.** Phase 1 never creates a replacement VM under the same
+  ID, and the recorded expiry never permits one. Deleted, expired and lost sandboxes leave a
+  record that returns 410 for a configurable time, which is at least `maxSandboxLifetime`.
+- **After that record is removed,** the ID could be created again, as a new sandbox with a new
+  token. The old token still gets 410.
+
+**When an actor moves**
+1. The old owner sees that the sandbox has a lease, and detaches without releasing the VM. This
+   is only an optimisation. The old owner can't always be told that it was replaced (for example,
+   during a partition), so safety must not depend on this step.
+2. The new owner reads the record, raises the generation with a compare-and-swap, and calls
+   `Claim` on the instance's host with the new generation.
+3. The host stores the highest generation it has seen **before** it replies. From then on, it
+   rejects every state-changing call and every job read from an older generation.
+4. The new owner accepts calls only once the host has confirmed the claim.
+
+In the diagram, "VM host" is the provider on the host where the VM runs. With a host-bound
+provider (see below), the old owner in a first move is the daprd beside the VM, and the new owner
+reaches the provider through it. The diagram leaves out that forwarding, the placement service
+and the caller's sidecar.
+
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant O as Old owner
+    participant N as New owner
+    participant S as State store
+    participant H as VM host
+
+    C->>O: JobStart (token T, job J)
+    O->>H: JobStart (generation 1)
+    H-->>O: Job J started
+    O-->>C: Job J started
+    Note over H: Job J runs, highest generation is 1
+
+    Note over C,H: Placement moves the actor, and the VM stays where it is
+    Note over O: Detaches without releasing the VM.<br/>Safety doesn't depend on this step.
+
+    N->>S: Read the record
+    S-->>N: Generation 1, with its ETag
+    N->>S: Compare-and-swap, generation 1 to 2
+    S-->>N: Updated
+    N->>H: Claim (generation 2)
+    Note over H: Stores 2 as the highest generation,<br/>then replies
+    H-->>N: Claim confirmed
+
+    C->>N: JobGet (same token T, job J)
+    N->>H: JobGet (generation 2)
+    H-->>N: Running
+    N-->>C: Running
+
+    O->>H: Late call (generation 1)
+    H-->>O: Rejected, 1 is older than 2
+```
+
+**Reaching the VM** depends on where the provider runs it:
+- **Host-bound,** like the PoC's microVM driver. The VM lives beside one daprd.
+  - The new owner forwards its provider calls to that daprd over an internal route authenticated
+    with mTLS. The route only serves the same host app and namespace, and can't be reached
+    through the public API.
+  - The host locator includes an ID that is unique to the host pod, so a reused address can't be
+    mistaken for the old host.
+- **Cluster-reachable.** Any owner can call the VM through its own provider. Generation checks
+  still apply, and must be enforced on the provider's side, not only in one daprd's memory.
+
+**Renewal and expiry**
+- **Two limits, both proposed metadata keys.** The caller renews through the actor.
+  `maxLeaseDuration` limits how far each renewal can extend the lease, not the total job time.
+  `maxSandboxLifetime` limits the total lifetime. The provider receives it in `Acquire` and
+  enforces it.
+- **The order of a renewal:**
+  1. the provider confirms the new deadline;
+  2. the record is updated;
+  3. only then does the caller get a success.
+- **A failed or late renewal** can't shorten an existing deadline, and can't extend it past
+  `maxSandboxLifetime`.
+- **The provider enforces the deadline** on its own clock, even when daprd is down. It may kill
+  the VM late, by a documented margin, but never early. A stopped driver is the exception, below.
+- **Safety never depends on comparing clocks.** The recorded expiry is used only for reporting
+  and cleanup. It never permits a replacement, so delayed messages and clock skew can't cause
+  one.
+- **When a lease expires,** the VM and any running job are killed. Calls with the old token get
+  410 `ERR_SANDBOX_LOST`.
+- **A stopped driver can't enforce a deadline.** The PoC starts VMs detached, so they may outlive
+  the driver, and nothing would enforce their deadlines until it restarts. Phase 1 needs either
+  VMs that end with the driver or a separate watchdog. The phase 1 gate tests the result.
+- **`lost` means that Dapr can no longer use the sandbox.** It doesn't prove that the VM has
+  stopped. The API says whether that was confirmed.
+
+**`Init`,** for providers that support leases or persistence:
+- **Unchanged configuration:** it reattaches to the existing pool and leased VMs.
+- **Changed configuration:** new sandboxes use the new configuration. Leased VMs keep the old one
+  until they end, and count towards `maxSandboxesPerHost`.
+
+**`Reconcile`,** for providers that support leases or persistence:
+- It covers only instances on the calling host.
+- It never releases an instance with an unexpired lease, even if the caller doesn't list it. After
+  a daprd restart, leased VMs survive until they are claimed again (or until their deadline).
+- It never deletes a persistent sandbox. Only an explicit delete ends one.
+- Removing a component stops new sandboxes but honours existing leases. Forced cleanup is a
+  separate, explicit operation. An empty list never means "delete everything".
+
+**What survives**
+
+| Event | Leased sandbox |
+|---|---|
+| A host pod joins, or a pod other than the VM's host leaves | Survives |
+| The actor's placement stream drops | Survives. Calls may fail until it recovers |
+| daprd restarts while the driver and its VMs keep running | Must survive. Calls that need this host fail until it returns |
+| Planned removal of the VM's host | The host takes no new sandboxes and waits up to a drain limit. Jobs that outlast the limit fail |
+| The driver stops or restarts | Lost. VMs must end with the driver or at their deadline. The PoC driver deletes leftover VMs when it starts |
+| The VM's host crashes | Lost. The job isn't retried. The sandbox is reported lost when that is confirmed or the lease expires |
+| The state store is down | The VM runs until its deadline, but renewals and takeovers fail |
+
+In each row where the sandbox survives, it still ends if it's deleted or its lease expires.
+
+**Unreachable is not lost.** A network partition doesn't prove that a host crashed. If a crash
+isn't confirmed, the owner reports the sandbox as *unreachable*, not `lost`, until the recorded
+expiry plus the margin has passed. *Unreachable* is something the owner reports. It isn't one of
+the record's states.
+
+**Open questions** for phase 1 (each an *open question*):
+- **How VMs end on time when the driver stops:** with the driver, or through a separate watchdog.
+- **How hosts are identified.** Phase 1 has to prove whether a pod that keeps its identity across
+  a daprd container restart can serve as the host ID. Whatever the form, the ID must be unique to
+  the host pod, as described above.
+- **The host-to-host transport.** It must meet the requirements listed under **Reaching the VM**.
+
+#### Proposed driver contract changes
+
+**Status: designed.** These are proposed changes, not the PoC's contract (see
+[Inside daprd](#inside-daprd)). None of them is built, and the phase 2 and 3 rows are designed in
+outline only. All new RPC and field names are proposed.
+
+| Proposed change | Phase |
+|---|---|
+| Capability names returned by `Features` | 1 |
+| `Acquire` gains a generation, lease duration and maximum lifetime | 1 |
+| `Init` reattaches to existing VMs when the configuration is unchanged | 1 |
+| `Claim` (take over with a newer generation) and `RenewLease` | 1 |
+| `JobStart`, `JobGet`, `JobReadOutput`, `JobCancel` | 1 |
+| A generation on every call to a leased sandbox, including `Release` | 1 |
+| `Reconcile` protects leased and persistent instances | 1 |
+| An optional stats RPC for pool counts and capacity | 1 |
+| Per-sandbox settings, disk attach and detach, endpoint lookup, and an explicit persistent delete | 2 |
+| `Suspend` and `Resume` | 3 |
+
+- **Compatibility.** Alpha allows breaking changes, but the message and RPC changes are additive.
+  The stricter `Init` and `Reconcile` rules apply only to providers that support leases or
+  persistence. Other providers keep working unchanged.
+- **`Release` keeps its meaning:** discard a disposable VM. Detaching from a leased VM makes no
+  driver call. Persistent delete is a separate operation, so `Release` can't destroy persistent
+  data.
+- **Contract tests.** Each capability has its own, and a provider must pass them before its docs
+  claim support.
+- **Phase 1 doesn't wait for the provider refactor,** which moves the Go interface and the
+  in-process providers to components-contrib. Phase 1 is built in `dapr-sandbox`, on the PoC's
+  gRPC contract plus the additions above. The refactor doesn't change the gRPC contract, so the
+  two can be done in parallel.
+- **The move to components-contrib.** Before any phase moves into the runtime, components-contrib
+  must have the Go interface, the in-process providers and the conformance suite. That phase's
+  interface additions and contract tests move there too. Pluggable drivers stay outside daprd.
+- **The cost.** Some interface and test work is moved later, and phase 1 is first proven with a
+  single microVM driver.
+- **`sandbox.agentsandbox` starts as core-only** (*designed*, not built). Its claim (the
+  Kubernetes object that requests a sandbox, not the `Claim` RPC) has an owner reference to its
+  host pod, so Kubernetes deletes the claim along with that pod. This is right for unleased
+  sandboxes. Leases on it need their own design.
+
 #### Known limitations
 
 - **Sandboxes are lost on placement changes, and a command running during the change is cut
-  short** (see [Lost sandboxes](#lost-sandboxes)). The flexible profile's save and restore is
-  the real answer for state that must survive.
+  short** (see [Lost sandboxes](#lost-sandboxes)). Saving and restoring state that must survive
+  is planned for phase 3, suspend and resume.
 - **A full host blocks caller-chosen IDs.** The same ID keeps getting 429 until that host has
   capacity (see [Full hosts](#full-hosts)).
 - **The template holds a warm disk and page cache only.**
