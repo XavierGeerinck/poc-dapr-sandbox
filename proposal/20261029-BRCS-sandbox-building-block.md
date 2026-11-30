@@ -128,7 +128,8 @@ proposal gives the order and the gates, not dates.
   - kubernetes-sigs/agent-sandbox.
 
 **Why Dapr fits.** Dapr already solves the distributed part of the problem with virtual actors:
-- **One live instance.** An actor has exactly one live instance per ID across the cluster.
+- **One owner per ID.** Placement assigns each actor ID to one host at a time. During a move or a
+  network partition, an old instance may not yet know that it has been replaced.
 - **Routing.** Every call for that ID goes to the pod that owns it. The lookup is local: the
   placement table is disseminated to each sidecar, so a call is one mTLS gRPC hop from the
   caller's sidecar to the owner's sidecar.
@@ -143,8 +144,8 @@ memory.
 
 That holds for a disposable sandbox without a lease. Actors alone can't keep a VM when its actor
 moves. So phase 1 would add leases (*designed*): a leased VM would outlive its actor, and a
-record in the host app's actor state store would say where it runs. Only components that enable
-leases would pay for it.
+record in the host app's actor state store would say where it runs. Components with neither leases
+nor persistence would have no such record.
 
 ## Related Items
 
@@ -174,9 +175,9 @@ proposal:
   no workflow state; what the plan means by "global workflow state" is an *open question*. This
   proposal makes no commitment to v1.20 or to any date.
 - **[dapr/dapr-agents#939](https://github.com/dapr/dapr-agents/issues/939) (community
-  follow-ups).** A comment there asks whether this building block could also wrap an external
-  orchestrator such as Agent Substrate, and the reply asks for flexible support for different
-  sandbox projects. See the alternatives below.
+  follow-ups).** A comment there suggests Agent Substrate as one possible adapter for this
+  building block, and the reply asks for flexible support for different sandbox projects. See the
+  alternatives below.
 - **[dapr/proposals#110](https://github.com/dapr/proposals/issues/110)**, the discussion issue for this proposal.
 - **An upstream issue for microsandbox** about a guest-kernel exec delay that the PoC found and
   worked around (see [Findings](#what-the-measurements-showed)). Drafted in
@@ -318,7 +319,7 @@ Each phase has its own gate, and its work carries the status labels defined in t
   [Phase 1: leases and ownership](#phase-1-leases-and-ownership). Creating, renewing,
   taking over and deleting a sandbox would each write it. A component that enables leases would
   make every sandbox on it leased, so use a separate component when the lowest latency matters.
-  A component without leases would make no state-store call per sandbox.
+  A component with neither leases nor persistence would make no state-store calls per sandbox.
 - **Host forwarding** (*designed*). When a VM lives beside one daprd and its actor moves, the
   new owner would forward provider calls to that daprd over an internal route. That is an extra
   hop, and a new route that needs a security review.
@@ -482,7 +483,7 @@ So each sandbox component becomes the actor type
 
    No VMM type appears in the contract.
 
-   **Open items in the contract** (future work; the spec asks for the first and third):
+   **Open items in the contract** (future work):
    - **Streaming exec output.** `Exec` is unary, so the PoC measures time to completion, not
      time to the first byte of output. The benchmark runs `echo ok`, so the response follows
      its output directly.
@@ -549,12 +550,16 @@ for them:
   adding a state write to the hot path.
 
 **How the loss is made visible**
-- Every response carries the sandbox's **activation token**, a new value per activation.
-- A caller may send it back as `expectedActivation`. If the sandbox was recreated in the
-  meantime, or the driver no longer knows its VM, the call fails with 410
-  `ERR_SANDBOX_LOST` and does not run in a fresh VM. The exception is a known bug after a driver
-  restart, which this check can't catch (see [Known limitations](#known-limitations)).
-- Callers that do not send it get the usual virtual-actor behaviour.
+- Successful create, exec, session start and session send responses carry the sandbox's
+  **activation token**, a new value per activation.
+- A caller may send it back as `expectedActivation` on exec, session start and session send. If
+  the sandbox was recreated in the meantime, the call fails with 410 `ERR_SANDBOX_LOST` and does
+  not run in a fresh VM.
+- If the driver is unavailable or doesn't know an active sandbox's VM, exec and session start get
+  410, with or without the token. If it doesn't know the VM, session send and close get 400
+  `ERR_SANDBOX_INVALID_REQUEST` instead. The exception is a known bug after a driver restart,
+  which `expectedActivation` can't catch (see [Known limitations](#known-limitations)).
+- Otherwise, callers that do not send the token get the usual virtual-actor behaviour.
 
 **Calls during a rebalance**
 - While placement moves a sandbox type's hash ring, new calls for that type stall: the type is
@@ -1102,7 +1107,7 @@ sequenceDiagram
 | The actor's placement stream drops | Survives. Calls may fail until it recovers |
 | daprd restarts while the driver and its VMs keep running | Must survive. Calls that need this host fail until it returns |
 | Planned removal of the VM's host | The host takes no new sandboxes and waits up to a drain limit. Jobs that outlast the limit fail. How the shutdowns are coordinated is an *open question* |
-| The driver stops or restarts | Can't be used again. It becomes `lost` as in the state table. VMs must end with the driver or at their deadline. The PoC driver deletes leftover VMs when it starts |
+| The driver stops or restarts | Can't be used again. It becomes `lost` as in the state table. VMs must end with the driver or at their deadline. When the PoC driver starts, it deletes leftover VMs only for the components it restores |
 | The VM's host crashes | Can't be used again, and the job isn't retried. It becomes `lost` as in the state table |
 | The state store is down | The VM runs until its deadline, but creates, deletes, renewals and takeovers fail |
 
@@ -1633,7 +1638,7 @@ The rest of this section describes the PoC, except where something is marked as 
     unleased sandboxes would still need it;
   - Kubernetes end-to-end tests;
   - SDK support;
-  - a decision on where drivers live.
+  - a decision on where the Rust driver is hosted and released.
 
 **Compatibility guarantees** (for the PoC)
 - **Apps that load no `sandbox` component:** no sandbox actor type is registered and no driver
@@ -2201,7 +2206,7 @@ linked sections have the details.
 - [ ] Per-sandbox owner binding for unleased sandboxes.
 - [ ] End-to-end tests on Kubernetes in the dapr/dapr e2e suite.
 - [ ] Alpha client methods in the Go, Python, .NET, Java and JavaScript SDKs.
-- [ ] Decide where drivers live: `components-contrib` or separate repositories.
+- [ ] Decide where the Rust driver is hosted and released. Pluggable drivers stay outside daprd.
 
 *Provider refactor and runtime moves* (see
 [Proposed driver contract changes](#proposed-driver-contract-changes))
