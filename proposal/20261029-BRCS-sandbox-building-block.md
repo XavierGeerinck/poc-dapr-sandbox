@@ -1076,7 +1076,9 @@ sequenceDiagram
   record exists.
 - **A stopped driver can't enforce a deadline.** The PoC starts VMs detached, so they may outlive
   the driver, and nothing would enforce their deadlines until it restarts. Phase 1 needs either
-  VMs that end with the driver or a separate watchdog. The phase 1 gate tests the result.
+  VMs that end with the driver or a separate watchdog, and either one must also cover a frozen
+  driver, so VMs that end only when the driver exits aren't enough. The phase 1 gate tests the
+  result.
 
 **`Init`,** for providers that support leases or persistence:
 - **Unchanged configuration:** it reattaches to the existing pool and leased VMs.
@@ -1772,8 +1774,11 @@ job and a Dapr job. "By its deadline" allows for the provider's documented margi
     - Nothing reports the VM as stopped without confirmation.
 15. **Removals and cleanup.** The open questions behind this test must be settled before it is run
     (see **Open questions** in [Phase 1: leases and ownership](#phase-1-leases-and-ownership)).
-    - Planned removal of a host that has leases on it, and removal of a component, honour existing
-      leases up to the documented drain limit.
+    - Planned removal of a host that has leases on it stops new sandboxes on that host. It honours
+      existing leases up to the documented drain limit.
+    - Removing a component stops new sandboxes for that component. It honours existing leases until
+      they end, with no drain limit. It never triggers forced cleanup, which is a separate, explicit
+      operation.
     - Records of sandboxes with no active actor, including those of failed creates, reach a final
       state. They are removed once their retention time has passed.
     - Failed creates are limited as documented.
@@ -2082,8 +2087,10 @@ linked sections have the details.
 - [ ] The host locator and the host-to-host route.
 - [ ] Lease deadlines and maximum lifetimes that the provider enforces, including when daprd or the
   driver has stopped.
-- [ ] Host drains and component removal that honour existing leases up to the documented drain
-  limit, with a separate forced cleanup.
+- [ ] Planned host removal that stops new sandboxes and honours existing leases up to the documented
+  drain limit.
+- [ ] Component removal that stops new sandboxes and honours existing leases until they end, with a
+  separate, explicit forced cleanup.
 
 *Jobs* (see [Phase 1: jobs](#phase-1-jobs))
 - [ ] The job API: one `jobId` per VM lifetime, bounded output, safe retries of Start, and specs
