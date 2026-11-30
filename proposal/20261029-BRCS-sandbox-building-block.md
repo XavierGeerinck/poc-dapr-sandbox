@@ -1694,10 +1694,44 @@ run in `dapr-sandbox`, once a repository exists.
 
 | Phase | Gate |
 |---|---|
-| **Phase 0: move the PoC** | The PoC builds and its tests pass in the new repository. The bare-metal benchmark still passes the benchmark gate. The security review of the [ACL change](#upstream-changes-in-the-poc-branch) is finished. No provider reuses an instance ID, including across restarts: each in-tree provider (today, only `sandbox.process`) and the microVM driver pass a contract test for this. With the microVM driver, after a real clean restart of the driver process, using real VMs and daprd, a stale `Exec`, session call or `Release` never reaches another sandbox's VM |
-| **Phase 1: GitHub runner** | All the tests below pass, and the requirements in [Phase 1: security](#phase-1-security) are met, including the security review of the host-to-host route. Every phase 1 open question that the tests or those requirements depend on has an answer, and the tests check it. Optional improvements, such as a stronger rule for `lost` or an idempotency key for `Exec`, don't have to be settled |
+| **Phase 0: move the PoC** | The PoC builds and its tests pass in the new repository. The bare-metal benchmark still passes the benchmark gate. The security review of the [ACL change](#upstream-changes-in-the-poc-branch) is finished. No provider reuses an instance ID, including across restarts. With the microVM driver, a stale `Exec`, session call or `Release` never reaches another sandbox's VM. Both **Phase 0 ID tests** below pass, after first failing on the unfixed driver |
+| **Phase 1: GitHub runner** | All the **Phase 1 tests** below pass. Every phase 1 capability's contract tests pass too. Three named checks must pass as contract or API tests: **Fencing after a restart** (in test 5), and **Tokens** and **Job IDs** (under **Phase 1 named checks** below). The requirements in [Phase 1: security](#phase-1-security) are met, including the security review of the host-to-host route. Every phase 1 open question that the tests, the checks or those requirements depend on has an answer, and the tests or checks cover it. Optional improvements, such as a stronger rule for `lost` or an idempotency key for `Exec`, don't have to be settled |
 | **Phase 2: Dagger engine** | Dagger runs in the VM. Its cache survives a VM restart. A fault test shows that two VMs can't write to one disk: once a new VM attaches it, the old VM can't write to it. Endpoint authentication passes a security review |
 | **Phase 3: suspend and resume** | A sandbox resumes under the same ID with the state it promises, and a failed resume never silently starts empty |
+
+**Phase 0 ID tests.** "The unfixed driver" is the PoC's microVM driver, with the
+[known bug](#known-limitations) where instance IDs can repeat. A correct fix must pass both tests
+without any new sandbox getting an old ID.
+- **Contract test,** for each in-tree provider (today, only `sandbox.process`) and the microVM
+  driver.
+  - It records every ID handed out before a restart. After the restart, it hands out enough IDs to
+    pass the point where the old numbering would have repeated them all.
+  - No ID repeats, either in one of these sets or between them.
+  - It covers both a clean and a forced restart.
+  - With the microVM driver and a clean restart, where the bug was found, it must first fail on
+    the unfixed driver. Other providers and forced restarts don't need to fail first.
+- **End-to-end test,** with the microVM driver, real VMs, daprd and a real clean restart of the
+  driver process.
+  - Sandbox A exists before the restart. After it, the test is set up so that the unfixed driver
+    would have given A's old instance ID to another live sandbox, B. Only then is the stale call
+    sent.
+  - `Exec`, session start, session send, session close and `Release` each have their own run. In
+    each run, A's actor still holds its old instance ID when the call is sent.
+  - For session send and close, B has an open session with the same session ID as the stale call.
+  - B, its session and its VM aren't affected.
+  - Each run must first fail on the unfixed driver.
+
+**Phase 1 named checks.** The third one, **Fencing after a restart**, is in test 5.
+- **Tokens**
+  - **Contract test.** With an otherwise valid generation and owner ID, the provider rejects a
+    wrong activation token on `Claim` and on every call to a leased VM, including `Release`.
+  - **API test.** A missing token and a wrong token are each rejected on every call that needs one
+    (see [Phase 1: jobs](#phase-1-jobs)). The app that created the sandbox makes these calls, so
+    they aren't rejected just because another app sent them.
+- **Job IDs**
+  - After a cancel for an unknown `jobId`, a delayed Start with that `jobId` doesn't run.
+  - A second `jobId` is a conflict, even after the first job ends. So is the same `jobId` with a
+    different spec.
 
 **Phase 1 tests.** They run on multi-node Kubernetes with the microsandbox driver.
 [Phase 1: the GitHub runner](#phase-1-the-github-runner) explains the difference between a GitHub
@@ -1721,9 +1755,13 @@ job and a Dapr job. "By its deadline" allows for the provider's documented margi
 4. **A returning owner.** An old owner is cut off and then returns. Once the new owner's claim is
    confirmed, the VM's host rejects the old owner's calls. This doesn't test whether work accepted
    before the claim has stopped.
-5. **A daprd restart.** daprd restarts while the driver keeps running. While the
-   VM's lease lasts, the VM survives `Init` and `Reconcile` and can be claimed again. This also
-   holds when the configuration has changed.
+5. **A daprd restart.** daprd restarts while the driver keeps running.
+   - **The VM survives.** While the VM's lease lasts, the VM survives `Init` and `Reconcile` and can
+     be claimed again. This also holds when the configuration has changed.
+   - **Fencing after a restart.** After a confirmed takeover, the daprd on the VM's host restarts.
+     Before any newer claim, the replaced owner's calls, including `Release`, reach the provider,
+     and it rejects them because their owner was replaced. Calls that fail because the host can't
+     be reached don't count. The VM isn't affected.
 6. **Deadlines.** The VM ends by its deadline with daprd stopped and, separately, with the driver
    killed or frozen. Delayed renewals can't move the deadline past the sandbox's maximum
    lifetime.
@@ -1756,7 +1794,9 @@ job and a Dapr job. "By its deadline" allows for the provider's documented margi
     - An app without the operator permission can't list another app's sandboxes.
 11. **State stores.** This runs for each supported state store and configuration. Two creates of
     one ID at once give one record. Reads are strong: a read that starts after a write is confirmed
-    returns that write or a newer one. A confirmed write survives failover.
+    returns that write or a newer one. A confirmed write survives failover. When two updates use the
+    same ETag at once, only one succeeds, and the stale one changes nothing. Transactions are
+    atomic.
 12. **Competing owners.** When two owners use the same generation, the host accepts only one owner
     ID. An owner that learns it was replaced stops accepting calls. It doesn't release the VM,
     except after a failed create. Even then, the provider rejects the release if a new owner has
@@ -1764,9 +1804,13 @@ job and a Dapr job. "By its deadline" allows for the provider's documented margi
 13. **Calls during a long `Exec`, renewals and deletes**
     - A long `Exec` doesn't block renewals, job reads, cancels or deletes.
     - Overlapping or conflicting renewals never move the deadline or the recorded expiry earlier.
-    - The next owner finishes an interrupted delete, unless the recorded expiry plus the margin
-      passes first. Then the record becomes `lost`. A delete is never reported as done before the
-      provider confirms that the VM is gone.
+    - **An interrupted delete, with enough time.** The lease is long enough, the next owner's claim
+      is confirmed, and the provider can confirm that the VM is gone. The next owner finishes the
+      delete. The record must become `released` before the recorded expiry plus the margin.
+    - **An interrupted delete, without confirmation in time.** The provider doesn't confirm that the
+      VM is gone before the recorded expiry plus the margin. The record becomes `lost`, and the
+      delete isn't reported as done.
+    - A delete is never reported as done before the provider confirms that the VM is gone.
 14. **A long partition.** A partition lasts longer than the recorded expiry plus the margin.
     - No replacement is created while the record exists.
     - Whatever an old owner does in that time, retries with the same token never run the Dapr job
@@ -2050,8 +2094,9 @@ linked sections have the details.
 - [ ] Never reuse instance IDs, including across restarts: fix the microVM driver, check every
   provider, and add a contract test that each in-tree provider and the microVM driver pass (see
   [Known limitations](#known-limitations)).
-- [ ] Test a real clean restart of the microVM driver, with real VMs and daprd, as in the
-  [phase 0 gate](#phase-gates).
+- [ ] An end-to-end test of a real clean restart of the microVM driver, with real VMs and daprd.
+- [ ] Show that both ID tests fail on the unfixed driver, as **Phase 0 ID tests** in
+  [Phase gates](#phase-gates) requires, and then pass them with the fix.
 
 **Phase 1**
 
@@ -2070,8 +2115,9 @@ linked sections have the details.
   leased VMs keep their old configuration.
 - [ ] `Reconcile` that protects leased and persistent instances.
 - [ ] An optional stats RPC for pool counts and capacity.
-- [ ] Contract tests for each phase 1 capability. A provider must pass them before its docs claim
-  support.
+- [ ] Contract tests for each phase 1 capability, and the named contract and API checks in the
+  [phase 1 gate](#phase-gates). A provider must pass a capability's contract tests before its docs
+  claim support.
 
 *Leases and ownership* (see [Phase 1: leases and ownership](#phase-1-leases-and-ownership))
 - [ ] Create-if-absent writes and strong reads in the actor state path, without changing
@@ -2121,7 +2167,8 @@ linked sections have the details.
 *Open questions and the gate*
 - [ ] Answer the phase 1 open questions in the sections linked above. The
   [phase 1 gate](#phase-gates) says which ones it needs, and which are optional.
-- [ ] Pass all 15 phase 1 tests.
+- [ ] Pass all 15 phase 1 tests, every phase 1 capability's contract tests and the three named
+  checks.
 
 **Phase 2** (see [Phases 2 and 3: outline](#phases-2-and-3-outline))
 - [ ] A spike to find out whether Dagger works in microsandbox. This comes first.
