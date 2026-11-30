@@ -4,7 +4,7 @@
 
 Where: https://github.com/dapr/proposals/pull/111
 
-Update the #111 branch and description first. Posting this first would mention the isolation bug before its public explanation exists. Also fill in the timeline placeholder before posting.
+Update the #111 branch and description first. Also push the driver fix to the public PoC. Posting this first would mention the isolation fix before its public explanation exists. Also fill in the timeline placeholder before posting.
 
 Reply:
 
@@ -12,7 +12,7 @@ Hi `WhitWaldo`, following up on my ping: how is the repository coming along, and
 
 I'd suggest this order. No phase gate has been run:
 
-- Phase 0, move the PoC: it must build and pass its tests and bare-metal benchmark. The ACL security review must be finished and a known isolation bug fixed.
+- Phase 0, move the PoC: it must build and pass its tests and bare-metal benchmark. The ACL security review must finish; the isolation fix must pass testing.
 - Phase 1, GitHub runner: it must pass its tests, meet its security requirements and settle related open questions.
 - Phase 2, Dagger engine: it must run in a VM, keep its cache across VM restarts, allow one disk writer, and pass endpoint authentication security review.
 - Phase 3, suspend and resume: sandboxes must resume with their ID and promised state, never silently empty.

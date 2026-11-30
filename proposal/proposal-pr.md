@@ -14,7 +14,7 @@ In the proof of concept (PoC), a sandbox ID is an internal Dapr actor hosted by 
 
 **What changed in this revision**
 
-The new features and the bug fix are only designed. None of this new work is built.
+The new features are only designed. The only new work that is built is the bug fix below.
 - Two lifecycles (disposable and persistent) and optional capabilities replace the two profiles.
 - There are four phases, each with its own [gate](https://github.com/XavierGeerinck/dapr-proposals/blob/sandbox-building-block/20261029-BRCS-sandbox-building-block.md#phase-gates):
   - Phase 0: move the PoC.
@@ -22,7 +22,7 @@ The new features and the bug fix are only designed. None of this new work is bui
   - Phase 2: Dagger engine.
   - Phase 3: suspend and resume.
 - Phase 1 is described in detail: leases, jobs, outbound network, security, monitoring and a GitHub runner example. Phases 2 and 3 are outlines.
-- It adds proposed driver contract changes, a plan for providers, and the known bug below.
+- It adds proposed driver contract changes, a plan for providers, and the fixed bug below.
 - The benchmark results haven't changed.
 
 **Status**
@@ -38,11 +38,11 @@ The new features and the bug fix are only designed. None of this new work is bui
   - raw results.
 - [The Dapr branch `feat/sandbox-building-block`](https://github.com/XavierGeerinck/dapr/tree/feat/sandbox-building-block): 27 commits on `v1.19.0`. The results were measured on the first 15. The other 12 change error paths, not the measured fast path, and weren't re-measured.
 
-**Known bug in the PoC: instance IDs can repeat after a clean driver restart**
+**Fixed bug in the PoC: instance IDs could repeat after a driver restart**
 
-This breaks isolation between sandboxes of the same component: the driver accepts one sandbox's calls on another's instance. **It isn't fixed.** Phase 0 must fix it before others use the PoC.
-- **Tested,** in the driver's service with its in-memory backend. The test shut the service down cleanly, then created a new one in the same process. The new service restored the component from its state directory, without an `Init`. Before new sandbox B acquired an instance, old sandbox A's ID wasn't found. Afterwards, A's ID ran an `Exec` on B's instance, and a `Release` with it removed B's instance.
-- **Not tested:** end to end with daprd, with a real restart of the driver process, or with real VMs. A forced restart wasn't tested. From reading the code, a stale call or cleanup from A's actor could reach B's VM in daprd too. `expectedActivation` wouldn't catch this, because A's token still matches its actor.
+This broke isolation between sandboxes of the same component: the driver accepted one sandbox's calls on another's instance. The microVM driver now adds a random part to its VM names and session IDs (**built, not measured**). The fix must pass phase 0's ID tests before others use the PoC.
+- **Tested,** with the driver's in-memory backend. One test restarts the real driver process, after SIGTERM and after SIGKILL. The unfixed driver gives new sandbox B the same ID as old sandbox A. With the fix, the IDs differ, an `Exec` with A's old ID isn't found, and a `Release` with it leaves B's instance alone. Other tests recreate parts of the driver in one process. On the unfixed driver, A's old ID ran an `Exec` on B's instance, and a `Release` with it removed that instance. They pass with the fix. Some of the driver's live tests also pass on real microVMs with the new IDs, but none restarts the driver process.
+- **Not tested:** a driver restart with daprd or with real VMs, or stale session calls after one. The benchmark wasn't rerun with the fix. From reading the code, with the unfixed driver, a stale call or cleanup from A's actor could also reach B's VM in daprd. `expectedActivation` wouldn't catch this, because A's token still matches its actor.
 
 [Known limitations](https://github.com/XavierGeerinck/dapr-proposals/blob/sandbox-building-block/20261029-BRCS-sandbox-building-block.md#known-limitations) has the details, and the PoC's other limitations.
 

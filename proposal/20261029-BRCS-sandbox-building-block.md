@@ -55,9 +55,9 @@ sandbox would be phase 2.
 [Acceptance Criteria](#acceptance-criteria)). A later phase never holds up an earlier one. The
 proposal gives the order and the gates, not dates.
 - **Phase 0: move the PoC.** Move the PoC into [`dapr-sandbox`](https://github.com/dapr-sandbox) and
-  keep it working. The move and the [instance ID fix](#known-limitations) are *designed*. The PoC is
-  *measured* for the workloads listed at the start of [Design](#design), and *built, not measured*
-  for the rest.
+  keep it working. The move is *designed*. The PoC is *measured* for the workloads listed at the
+  start of [Design](#design), and *built, not measured* for the rest, including the
+  [instance ID fix](#known-limitations).
 - **Phase 1: GitHub runner.** *Designed.* A leased disposable sandbox that outlives its actor,
   background jobs, outbound network under rules, and monitoring.
 - **Phase 2: Dagger engine.** *Designed* in outline, with open questions. The persistent
@@ -193,8 +193,8 @@ proposal:
 Each phase has its own gate, and its work carries the status labels defined in the Overview.
 
 - **Phase 0: move the PoC.** The PoC is *measured* for the workloads listed at the start of
-  [Design](#design), and *built, not measured* for the rest. The move and the instance ID fix are
-  *designed*.
+  [Design](#design), and *built, not measured* for the rest, including the instance ID fix. The move
+  is *designed*.
   - **The disposable lifecycle without leases** (functions, AI agents), built in the PoC.
   - **One API.** It covers one-shot exec, long-lived sessions, create with a sidecar-chosen ID,
     and delete.
@@ -202,8 +202,8 @@ Each phase has its own gate, and its work carries the status labels defined in t
   - **The move.** The PoC would go into `dapr-sandbox`, once its repository is ready. It must build
     and pass its tests there, the benchmark must still pass the existing gate, and the security
     review of the [cross-app access (ACL) change](#upstream-changes-in-the-poc-branch) must be
-    finished. Phase 0 would also fix the [bug where instance IDs can repeat](#known-limitations)
-    (*designed*).
+    finished. The [fix for repeated instance IDs](#known-limitations) must also pass the phase 0 ID
+    tests.
 - **Phase 1: GitHub runner** (*designed*).
   - **Leases.** A disposable VM that outlives its actor for a limited time, with a record, fencing
     (rejecting calls from a replaced owner) and forwarding to the VM's host.
@@ -514,8 +514,8 @@ So each sandbox component becomes the actor type
      registered. Until the restarted driver serves, an exec or session start without a token
      answers 429 (retry later) for a new ID routed to that pod. The sandboxes of the old
      driver process are lost, but a call to one doesn't always get 410 (see
-     [Lost sandboxes](#lost-sandboxes)). Because of a known bug, it could even reach another
-     sandbox's VM (see [Known limitations](#known-limitations)).
+     [Lost sandboxes](#lost-sandboxes)). Before the
+     [instance ID fix](#known-limitations), it could even reach another sandbox's VM.
 5. **Admission.** At `maxSandboxesPerHost`, `Acquire` fails fast with `RESOURCE_EXHAUSTED`, and
    the API answers 429. Callers rely on Dapr resiliency policies. Placement does not change.
 6. **The built-in `sandbox.process` driver** (`pkg/components/sandbox/process`) runs commands as
@@ -575,8 +575,9 @@ for them:
 - **Session send and close** never acquire a VM. They get 400 `ERR_SANDBOX_INVALID_REQUEST` if the
   actor has no VM, or if the driver doesn't know the VM or session. The actor stays. A send whose
   token doesn't match still gets 410. Close doesn't take a token.
-- **The exception to the unknown-VM rules** is a known bug after a driver restart, which
-  `expectedActivation` can't catch (see [Known limitations](#known-limitations)).
+- **These unknown-VM rules need unique instance IDs.** Before the
+  [instance ID fix](#known-limitations), an old ID could match another sandbox's VM after a driver
+  restart, and `expectedActivation` couldn't catch that.
 - **Outside these cases,** exec and session start without a token get the usual virtual-actor
   behaviour.
 
@@ -619,8 +620,8 @@ call. The facts below mean that it can't be a background process either.
     bounded. If it is killed, they may outlive it.
   - When it starts again, it destroys leftover VMs of each component it restores from its state
     files. For any other component, it does so at the next `Init`.
-- **Instance IDs can repeat after a driver restart.** This is the bug described in
-  [Known limitations](#known-limitations).
+- **Instance IDs could repeat after a driver restart.** The driver now has a fix (*built, not
+  measured*, see [Known limitations](#known-limitations)).
 
 #### Full hosts
 
@@ -1145,7 +1146,9 @@ sequenceDiagram
 
 **`Reconcile`,** for providers that support leases or persistence:
 - It covers only instances on the calling host.
-- It never releases an instance with an unexpired lease, even if the caller doesn't list it. If
+- It never releases an instance with an unexpired lease while the driver keeps running, even if the
+  caller doesn't list it. Whether a restarted driver may end an old leased VM early is an *open
+  question* (see **How VMs end on time when the driver stops** under **Open questions** below). If
   daprd restarts while the driver keeps running, leased VMs survive until they are claimed again (or
   until their deadline).
 - It never deletes a persistent sandbox. Only an explicit delete ends one.
@@ -1247,9 +1250,9 @@ something the owner reports. It isn't one of the record's states.
 - **Instance IDs.** A provider must never reuse one. For example, its names could include a random
   ID for each driver start. For random IDs, "never" means that the chance of a repeat is negligible,
   including after cleanup. The rule covers all sandboxes, leased or not, and has its own contract
-  test. The PoC's microVM driver breaks it (see [Known limitations](#known-limitations)). Phase 0
-  must check every provider against it, including `sandbox.process`, which hasn't been checked
-  across restarts.
+  test. The PoC's microVM driver broke it, and now has a fix (*built, not measured*, see
+  [Known limitations](#known-limitations)). Phase 0 must check every provider against the rule,
+  including `sandbox.process`, which hasn't been checked across restarts.
 - **Compatibility.** Alpha allows breaking changes, but the message and RPC changes are additive.
   The stricter `Init` and `Reconcile` rules apply only to providers that support leases or
   persistence. Other providers keep working unchanged, unless they reuse instance IDs, which they
@@ -1632,29 +1635,35 @@ sandbox, but its host app still needs an actor state store to host actors (see
 
 These are limitations of the PoC. Each entry ends by naming the phase that addresses it, if there
 is one. When a phase would cover only part of a limitation, the entry says which part. None of
-this work is built.
+this work is built, except the fix in the first entry.
 
-- **Known bug: instance IDs can repeat after a driver restart.** This breaks isolation between
-  sandboxes of the same component: the driver accepts one sandbox's calls on another's instance.
-  It isn't fixed, and must be fixed in phase 0, before others use the PoC.
-  - **Cause.** The PoC's microVM driver numbers its VMs. After a clean restart the numbers start
-    again, so a new sandbox B can get the instance ID that an old sandbox A had.
-  - **Tested,** in the driver's service with its in-memory backend. The test shut the service
-    down cleanly, then created a new one that restored the component from its state directory,
-    without an `Init`. Before B acquired an instance, A's ID wasn't found. Afterwards, A's old ID
-    ran an `Exec` on B's instance, and a `Release` with it removed B's instance.
-  - **Not tested:** end to end with daprd, with a real restart of the driver process, or with real
-    VMs. A forced restart wasn't tested.
+- **Fixed bug: instance IDs could repeat after a driver restart.** This broke isolation between
+  sandboxes of the same component: the driver accepted one sandbox's calls on another's instance.
+  The PoC's microVM driver now has a fix (*built, not measured*), but it hasn't passed the phase 0
+  ID tests. They must pass before others use the PoC.
+  - **Cause.** The driver numbered its VMs. After a restart that found no leftover VMs, the numbers
+    started again, so a new sandbox B could get the instance ID that an old sandbox A had.
+  - **Fix.** VM names now also have a random 64-bit part, which is new for each pool. Session IDs
+    have one too, which is new for each time the driver's backend starts.
+  - **Tested,** with the driver's in-memory backend. One test restarts the real driver process,
+    after SIGTERM and after SIGKILL, without a new `Init`. The unfixed driver gives B the same ID as
+    A. With the fix, the IDs differ, an `Exec` with A's old ID isn't found, and a `Release` with it
+    leaves B's instance alone. Other tests recreate the service, pool or backend in one process. On
+    the unfixed driver, they show A's old ID running an `Exec` on B's instance and a `Release` with
+    it removing that instance, and session IDs repeating. They pass with the fix. Some of the
+    driver's live tests also pass on real microVMs with the new IDs, but none restarts the driver
+    process.
+  - **Not tested:** a driver restart with daprd or with real VMs, or stale session calls after one.
+    The benchmark wasn't rerun with the fix.
   - **In daprd, from reading the code.** daprd doesn't call `Init` again after a driver restart.
     A's actor keeps its instance ID and activation token until it is removed. Deletes, halts and
     idle cleanup remove it, and so does an `Exec` or session start that fails because the driver
     is down or doesn't know the ID. A failed session send or close doesn't. When the actor is
-    removed, daprd sends a `Release` with the old ID. So a later call from that actor, or
-    that `Release`, could reach B's VM. `expectedActivation` wouldn't catch this, because A's
-    token still matches its actor.
-  - **Planned fix** (*designed*, phase 0): never reuse an instance ID, and check every provider
-    (see [Proposed driver contract changes](#proposed-driver-contract-changes)). Addressed in
-    phase 0.
+    removed, daprd sends a `Release` with the old ID. So with the unfixed driver, a later call from
+    that actor, or that `Release`, could reach B's VM. `expectedActivation` wouldn't catch this,
+    because A's token still matches its actor.
+  - **Still to do** (*designed*, phase 0): pass the phase 0 ID tests, and check every provider (see
+    [Proposed driver contract changes](#proposed-driver-contract-changes)). Addressed in phase 0.
 - **Sandboxes are lost on placement changes, and a command running during the change is cut
   short** (see [Lost sandboxes](#lost-sandboxes)).
   - **What the phases would cover.** Saving and restoring state that must survive is planned for
@@ -1755,7 +1764,7 @@ The rest of this section describes the PoC, except where something is marked as 
 
 **What would change after the PoC** (*designed*)
 - **All providers: instance IDs.** A provider must never reuse one, with or without leases. A
-  provider that does must change. The planned phase 0 fix doesn't change the API.
+  provider that does must change. The microVM driver's fix doesn't change the API.
 - **Components with leases** (phase 1). Enabling leases on an existing component isn't a compatible
   change, because every sandbox on it would then be leased. How to turn leases on or off safely is
   an *open question* (see **Turning leases on or off** under **Open questions** in
@@ -1806,8 +1815,8 @@ in `dapr-sandbox`, once its repository is ready.
 | **Phase 2: Dagger engine** | Dagger runs in the VM. Its cache survives a VM restart. A fault test shows that two VMs can't write to one disk. The old VM is stopped from writing before a new VM attaches the disk. If that can't be confirmed, the disk isn't attached. Endpoint authentication passes a security review |
 | **Phase 3: suspend and resume** | A sandbox resumes under the same ID with the state it promises, and a failed resume never silently starts empty |
 
-**Phase 0 ID tests.** "The unfixed driver" is the PoC's microVM driver, with the
-[known bug](#known-limitations) where instance IDs can repeat. A correct fix must pass both tests
+**Phase 0 ID tests.** "The unfixed driver" is the PoC's microVM driver as it was before the
+[instance ID fix](#known-limitations). A correct fix must pass both tests
 without any new sandbox getting an old ID.
 - **Contract test,** for each in-tree provider (today, only `sandbox.process`) and the microVM
   driver.
@@ -1890,13 +1899,17 @@ job and a Dapr job. "By its deadline" allows for the provider's documented margi
    - **The driver is killed, and isn't restarted.** The VM ends when the driver does, or at its
      deadline or within the margin after it. It isn't killed early for any other reason.
    - **The driver is killed and restarted, before `Init`.** Before any later `Init`, the test tries
-     claims, calls with the old values and retried Starts. If the chosen mechanism and any allowed
-     cleanup permit it, a leased VM with a running Dapr job still exists when they are tried. Either
-     way, no old VM can be claimed or used, and retried Starts never run the job again. Any old VM
-     ends by its deadline. Whether an early end is allowed must be settled before this run. The run
-     checks that answer.
+     claims, calls with the old values and retried Starts. The claims and calls, including at least
+     one retried Start with the old values, must reach the restarted driver. Attempts that fail
+     because it can't be reached don't count. If the chosen mechanism and any allowed cleanup permit
+     it, a leased VM with a running Dapr job still exists when they are tried. Either way, no old VM
+     can be claimed or used, and retried Starts never run the job again. Any old VM ends by its
+     deadline.
    - **The driver is killed and restarted, after `Init`.** In a separate run, the same checks are
      made after `Init`, with the same VM condition and results.
+   - **Both restart runs.** Whether a restarted driver may end an old leased VM early must be
+     settled before either run. Both runs check that answer. A VM that ends with the driver doesn't
+     count as ended early by the restarted driver.
 7. **Host loss and failed creates**
    - **The VM's host is killed.** The controller reports that the runner or its sandbox was lost,
      and whether the stop was confirmed. It doesn't report that a particular GitHub job failed
@@ -2239,9 +2252,9 @@ linked sections have the details.
   tests pass there.
 - [ ] Pass the benchmark gate on bare metal, in the new repository.
 - [ ] Finish the security review of the ACL change.
-- [ ] Never reuse instance IDs, including across restarts: fix the microVM driver, check every
-  provider, and add a contract test that each in-tree provider and the microVM driver pass (see
-  [Known limitations](#known-limitations)). Review how random IDs are made.
+- [ ] Never reuse instance IDs, including across restarts: move the microVM driver's fix, check
+  every provider, and add a contract test that each in-tree provider and the microVM driver pass
+  (see [Known limitations](#known-limitations)). Review how random IDs are made.
 - [ ] An end-to-end test of a real clean restart of the microVM driver, with real VMs and daprd.
 - [ ] Show that both ID tests fail on the unfixed driver, as **Phase 0 ID tests** in
   [Phase gates](#phase-gates) requires, and then pass them with the fix.
