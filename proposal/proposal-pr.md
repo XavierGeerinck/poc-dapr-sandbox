@@ -4,7 +4,7 @@ Refs #110
 
 This PR adds a proposal for an alpha **Sandbox** building block. Dapr gives each isolated environment a stable ID and manages its lifecycle through actors. Providers supply the isolation. MicroVMs are the main use, but the contract doesn't require one.
 
-In the proof of concept (PoC), a sandbox ID is an internal Dapr actor hosted by daprd, the way workflow actors are. Its VM comes from a pluggable `sandbox` component (driver) behind a gRPC contract that does not depend on any one VMM. The first call for an unknown ID gets a VM from a warm pool, restores one from a template snapshot, or boots one.
+In the proof of concept (PoC), a sandbox ID is an internal Dapr actor hosted by daprd, the way workflow actors are. Its VM comes from a pluggable `sandbox` component (driver) behind a gRPC contract that does not depend on any one VMM. The first exec or session start for an unknown ID gets a VM from a warm pool, restores one from a template snapshot, or boots one.
 
 **What's in this PR** (10 files)
 - `20261029-BRCS-sandbox-building-block.md`: the proposal, following `templates/proposal.md`.

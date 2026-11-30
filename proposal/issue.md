@@ -30,7 +30,7 @@ Each phase has its own gate, and a later phase never holds up an earlier one. Se
 
 1. Does Sandbox belong in Dapr as a building block, and is this the right way to phase it?
 2. Are the cross-app access change and phase 1's new host-to-host route acceptable, subject to their security reviews?
-3. Where should the Rust driver be hosted and released?
+3. Where should pluggable drivers, including the Rust driver, be hosted and released?
 4. Is a privileged driver container acceptable during alpha? No phase covers replacing it.
 5. What does "global workflow state" mean in [dapr/dapr#10939](https://github.com/dapr/dapr/issues/10939)? This design needs actor state for leased and persistent sandboxes, but doesn't use workflow state.
 6. Are any open questions missing? Phase 1's gate needs answers to those it depends on.

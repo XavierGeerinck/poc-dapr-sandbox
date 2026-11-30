@@ -68,8 +68,9 @@ proposal gives the order and the gates, not dates.
   itself, the way it hosts workflow actors.
 - The isolation comes from a **provider**. In the PoC that is a **driver**: a Dapr component
   behind a gRPC contract that does not depend on any one VMM.
-- The first call for an unknown ID activates it. (That is the disposable lifecycle without a
-  lease. A leased sandbox would be created explicitly.) The driver then does one of three things:
+- The first exec or session start for an unknown ID activates it. (That is the disposable
+  lifecycle without a lease. A leased sandbox would be created explicitly.) The driver then does
+  one of three things:
   - hands out a running VM from a warm pool (POOL);
   - restores one from a template snapshot (RESTORE);
   - boots one (BOOT).
@@ -417,7 +418,7 @@ HTTP routes, all under `/v1.0-alpha1/sandboxes`:
 |---|---|---|
 | `POST /{component}` | `SandboxCreateAlpha1` | Creates a sandbox with an ID chosen by the sidecar and returns the ID. If the host is full, it retries with a fresh ID, up to 5 attempts. |
 | `POST /{component}/{sandboxId}/exec` | `SandboxExecAlpha1` | Runs a one-shot command. The first call for an unknown ID activates it. |
-| `DELETE /{component}/{sandboxId}` | `SandboxDeleteAlpha1` | Releases the sandbox. Idempotent. It does not wait for a running command: that command ends, and its caller gets 410 `ERR_SANDBOX_LOST`. Calls that had not started yet (queued for the turn, or still acquiring) run on a fresh sandbox under the same ID, unless they carry `expectedActivation`. |
+| `DELETE /{component}/{sandboxId}` | `SandboxDeleteAlpha1` | Releases the sandbox. Idempotent. It does not wait for a running command: that command ends, and its caller gets 410 `ERR_SANDBOX_LOST`. An exec or session start that had not started yet (queued for the turn, or still acquiring) can run on a fresh sandbox under the same ID, unless it carries `expectedActivation`. |
 | `POST /{component}/{sandboxId}/sessions` | `SandboxSessionStartAlpha1` | Starts a long-lived process and returns a session ID. |
 | `POST /{component}/{sandboxId}/sessions/{sessionId}` | `SandboxSessionSendAlpha1` | Writes input to the session, then reads output until a marker (`until`), the process exits, or `timeoutMs` passes. |
 | `DELETE /{component}/{sandboxId}/sessions/{sessionId}` | `SandboxSessionCloseAlpha1` | Closes the session. |
@@ -443,8 +444,8 @@ Errors:
 |---|---|---|---|
 | 400 | InvalidArgument | `ERR_SANDBOX_NOT_FOUND` | no such sandbox component |
 | 400 | InvalidArgument | `ERR_SANDBOX_INVALID_REQUEST` | bad request, for example an unknown session |
-| 410 | FailedPrecondition | `ERR_SANDBOX_LOST` | the sandbox was lost or deleted, or `expectedActivation` is stale |
-| 429 | ResourceExhausted | `ERR_SANDBOX_HOST_FULL` | no host can take it now: no host is ready for this sandbox type, the host app ID is unknown, the host is at capacity, or its driver is unavailable or gave no sandbox in time. Retry later. |
+| 410 | FailedPrecondition | `ERR_SANDBOX_LOST` | the sandbox was found to be lost, or was deleted, during the call, or `expectedActivation` is stale |
+| 429 | ResourceExhausted | `ERR_SANDBOX_HOST_FULL` | no host can take it now: no host is ready for this sandbox type, the host app ID is unknown, the host is at capacity, or its driver is unavailable or gave no sandbox in time when a VM is needed. Retry later. |
 | 500 | Internal | `ERR_SANDBOX_EXEC` | the driver failed (the message carries the first line of the driver's error, shortened), or the call was interrupted by actor rebalancing and the command may have partly run |
 
 #### Hosting model
@@ -506,10 +507,11 @@ So each sandbox component becomes the actor type
    come from the host app itself or from another app.
    - **At first start,** no sandbox lands on a pod that is still building its pool.
    - **After a driver restart,** daprd does not check `Ready` again and the type stays
-     registered. Until the restarted driver serves, a new sandbox ID routed to that pod answers
-     429 (retry later). The sandboxes of the old driver process are lost, but a call to one
-     doesn't always get 410. Because of a known bug, it could reach another sandbox's VM (see
-     [Known limitations](#known-limitations)).
+     registered. Until the restarted driver serves, an exec or session start without a token
+     answers 429 (retry later) for a new ID routed to that pod. The sandboxes of the old
+     driver process are lost, but a call to one doesn't always get 410 (see
+     [Lost sandboxes](#lost-sandboxes)). Because of a known bug, it could even reach another
+     sandbox's VM (see [Known limitations](#known-limitations)).
 5. **Admission.** At `maxSandboxesPerHost`, `Acquire` fails fast with `RESOURCE_EXHAUSTED`, and
    the API answers 429. Callers rely on Dapr resiliency policies. Placement does not change.
 6. **The built-in `sandbox.process` driver** (`pkg/components/sandbox/process`) runs commands as
@@ -545,21 +547,35 @@ for them:
   update or a failed health check.
 
 **What that means for a sandbox**
-- Its VM and sessions are gone, and the next call would silently get a fresh sandbox.
+- Its VM and sessions are gone, and the next exec or session start would silently get a fresh
+  sandbox.
 - The PoC does not try to keep VMs across a halt. It makes the loss visible instead, without
   adding a state write to the hot path.
 
 **How the loss is made visible**
 - Successful create, exec, session start and session send responses carry the sandbox's
   **activation token**, a new value per activation.
-- A caller may send it back as `expectedActivation` on exec, session start and session send. If
-  the sandbox was recreated in the meantime, the call fails with 410 `ERR_SANDBOX_LOST` and does
-  not run in a fresh VM.
-- If the driver is unavailable or doesn't know an active sandbox's VM, exec and session start get
-  410, with or without the token. If it doesn't know the VM, session send and close get 400
-  `ERR_SANDBOX_INVALID_REQUEST` instead. The exception is a known bug after a driver restart,
-  which `expectedActivation` can't catch (see [Known limitations](#known-limitations)).
-- Otherwise, callers that do not send the token get the usual virtual-actor behaviour.
+- A caller may send it back as `expectedActivation` on exec, session start and session send. The
+  rules below cover calls that reach the actor and get their turn. They don't cover calls that are
+  interrupted, or whose actor is removed during the call.
+- **The token doesn't match the current activation.** The call gets 410 `ERR_SANDBOX_LOST`, even
+  if no VM has been recreated. The command doesn't run.
+- **The actor has a VM, and the token matches or is absent.** An exec or session start gets 410 if
+  the driver is unavailable or doesn't know the VM. That call removes the actor.
+- **After that removal,** a later or queued exec or session start without the token can run in a
+  fresh VM. If it can't get one, it fails, for example with 429 if the driver is still
+  unavailable. Only sending the old token stops a call from
+  running in a fresh VM.
+- **The actor has no VM.** An exec or session start without a token gets 429 if the driver is
+  unavailable. A token from an earlier response never matches here, so it gets 410: callers only
+  get a token once its actor has a VM, and every new actor has a new token.
+- **Session send and close** never acquire a VM. They get 400 `ERR_SANDBOX_INVALID_REQUEST` if the
+  actor has no VM, or if the driver doesn't know the VM or session. The actor stays. A send whose
+  token doesn't match still gets 410. Close doesn't take a token.
+- **The exception to the unknown-VM rules** is a known bug after a driver restart, which
+  `expectedActivation` can't catch (see [Known limitations](#known-limitations)).
+- **Outside these cases,** exec and session start without a token get the usual virtual-actor
+  behaviour.
 
 **Calls during a rebalance**
 - While placement moves a sandbox type's hash ring, new calls for that type stall: the type is
@@ -571,7 +587,7 @@ for them:
   interrupted by actor rebalancing: the command may have partly run", or 410
   `ERR_SANDBOX_LOST` if the sandbox was halted first.
 - A call that was still waiting for its turn has not run, and Dapr retries it on the new host
-  as usual.
+  as usual. The rules above apply there.
 - One edge case remains at-least-once: a remote host that ran the command but whose
   connection drops before the response arrives. See
   [`docs/poc-known-gaps.md`](https://github.com/XavierGeerinck/poc-dapr-sandbox/blob/main/docs/poc-known-gaps.md).
@@ -1524,8 +1540,8 @@ kubernetes-sigs/agent-sandbox are different projects. No phase depends on a Subs
 [Alternatives considered](#alternatives-considered) covers when to choose Substrate instead.
 
 **Languages.** Pluggable providers run outside daprd and talk to it over gRPC. So the Rust driver
-adds no Rust to the runtime, and a pluggable provider doesn't have to be written in Go. Where the
-Rust driver is hosted and released is an *open question*.
+adds no Rust to the runtime, and a pluggable provider doesn't have to be written in Go. Where
+pluggable drivers, including the Rust driver, are hosted and released is an *open question*.
 
 **State.** Leased and persistent sandboxes need *actor* state (*designed*). They don't use
 workflow state. A component with neither leases nor persistence makes no state-store calls per
@@ -1565,8 +1581,8 @@ this work is built.
     phase 3. Phase 1 covers only sandboxes with a lease: the VM and its Dapr job can survive a
     move, as long as the VM's host stays. An `Exec` can still be cut short, even with a lease.
     Sandboxes without a lease are still lost. Addressed in phase 1.
-- **A full host blocks caller-chosen IDs.** The same ID keeps getting 429 until that host has
-  capacity (see [Full hosts](#full-hosts)). Not addressed by these phases.
+- **A full host blocks caller-chosen IDs.** Starting a sandbox under the same ID keeps giving 429
+  until that host has capacity (see [Full hosts](#full-hosts)). Not addressed by these phases.
 - **The template holds a warm disk and page cache only.**
   - **Why.** `setup` commands are processes that exit, and microsandbox refuses a full snapshot
     while one of its jobs is running. So the template does not hold a running interpreter
@@ -1638,7 +1654,7 @@ The rest of this section describes the PoC, except where something is marked as 
     unleased sandboxes would still need it;
   - Kubernetes end-to-end tests;
   - SDK support;
-  - a decision on where the Rust driver is hosted and released.
+  - a decision on where pluggable drivers, including the Rust driver, are hosted and released.
 
 **Compatibility guarantees** (for the PoC)
 - **Apps that load no `sandbox` component:** no sandbox actor type is registered and no driver
@@ -2206,7 +2222,8 @@ linked sections have the details.
 - [ ] Per-sandbox owner binding for unleased sandboxes.
 - [ ] End-to-end tests on Kubernetes in the dapr/dapr e2e suite.
 - [ ] Alpha client methods in the Go, Python, .NET, Java and JavaScript SDKs.
-- [ ] Decide where the Rust driver is hosted and released. Pluggable drivers stay outside daprd.
+- [ ] Decide where pluggable drivers, including the Rust driver, are hosted and released:
+  `components-contrib` or separate repositories. They stay outside daprd.
 
 *Provider refactor and runtime moves* (see
 [Proposed driver contract changes](#proposed-driver-contract-changes))
