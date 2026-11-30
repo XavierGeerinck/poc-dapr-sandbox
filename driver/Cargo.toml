@@ -23,6 +23,7 @@ microsandbox = ["dep:microsandbox"]
 
 [dependencies]
 async-trait = "0.1.89"
+getrandom = "0.4.3"
 microsandbox = { version = "=0.7.11", default-features = false, features = ["local", "download-binaries", "net"], optional = true }
 prost = "0.14.1"
 serde_json = "1.0.145"

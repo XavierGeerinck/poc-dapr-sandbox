@@ -11,7 +11,7 @@
 //! microsandbox puts Unix sockets under it (see `MAX_MSB_HOME_LEN`). The
 //! tests share one image cache there and run one at a time (a process-wide
 //! lock), so that timings are not skewed by each other. VM and template
-//! names follow the pool's (`dsb-<hash>-NNNNNN`), one component per test.
+//! names follow the pool's (`dsb-<hash>-<random>-NNNNNN`), one component per test.
 //! `live_network_isolation` also needs Internet access from the host.
 
 #![cfg(feature = "microsandbox")]
@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use dapr_sandbox_microvm::backend::{BackendError, ExecSpec, OUTPUT_CAP, VmBackend};
 use dapr_sandbox_microvm::config::Config;
+use dapr_sandbox_microvm::ids::random_part;
 use dapr_sandbox_microvm::microsandbox_backend::{MAX_MSB_HOME_LEN, MicrosandboxBackend};
 use dapr_sandbox_microvm::pool::{AcquirePath, Pool, template_name, vm_name, vm_prefix};
 use dapr_sandbox_microvm::selftest::{ms, percentile};
@@ -130,7 +131,7 @@ async fn live_selftest() {
     let c = cfg(&[]);
     let ram_before = ram_images(b.home());
     let t = prepare(&b, "live-selftest", &c).await;
-    let vm = vm_name("live-selftest", 1);
+    let vm = vm_name("live-selftest", &random_part(), 1);
 
     let start = Instant::now();
     b.spawn(&c, &vm, Some(&t)).await.unwrap();
@@ -188,7 +189,7 @@ async fn live_session_turn2() {
     let b = backend().await;
     let c = cfg(&[]);
     let t = prepare(&b, "live-session", &c).await;
-    let vm = vm_name("live-session", 1);
+    let vm = vm_name("live-session", &random_part(), 1);
     b.spawn(&c, &vm, Some(&t)).await.unwrap();
 
     let sid = b
@@ -263,7 +264,7 @@ async fn live_session_large_input_zero_timeout() {
     let b = backend().await;
     let c = cfg(&[]);
     let t = prepare(&b, "live-input", &c).await;
-    let vm = vm_name("live-input", 1);
+    let vm = vm_name("live-input", &random_part(), 1);
     b.spawn(&c, &vm, Some(&t)).await.unwrap();
 
     let input: Vec<u8> = (0..LEN).map(|i| (i % 251) as u8).collect();
@@ -313,7 +314,7 @@ async fn live_restore_many() {
     for i in 1..=8 {
         let (b, c, t) = (Arc::clone(&b), c.clone(), t.clone());
         set.spawn(async move {
-            let vm = vm_name("live-many", i);
+            let vm = vm_name("live-many", &random_part(), i);
             let start = Instant::now();
             b.spawn(&c, &vm, Some(&t)).await.unwrap();
             (vm, start.elapsed())
@@ -357,7 +358,7 @@ async fn live_timeout_and_cap() {
     let b = backend().await;
     let c = cfg(&[]);
     let t = prepare(&b, "live-limits", &c).await;
-    let vm = vm_name("live-limits", 1);
+    let vm = vm_name("live-limits", &random_part(), 1);
     b.spawn(&c, &vm, Some(&t)).await.unwrap();
 
     let mut s = spec("python3", &["-c", "while True: pass"]);
@@ -411,7 +412,7 @@ async fn live_cancel_and_destroy_race() {
     let b = backend().await;
     let c = cfg(&[]);
     let t = prepare(&b, "live-race", &c).await;
-    let vm = vm_name("live-race", 1);
+    let vm = vm_name("live-race", &random_part(), 1);
     b.spawn(&c, &vm, Some(&t)).await.unwrap();
 
     // A dropped exec future kills its command.
@@ -470,7 +471,7 @@ async fn live_network_isolation() {
     // Without setup the template has no network device at all.
     let c = cfg(&[]);
     let t = prepare(&b, "live-net-off", &c).await;
-    let vm = vm_name("live-net-off", 1);
+    let vm = vm_name("live-net-off", &random_part(), 1);
     b.spawn(&c, &vm, Some(&t)).await.unwrap();
     let r = b
         .exec(&vm, spec("sh", &["-c", "ls /sys/class/net"]))
@@ -487,7 +488,7 @@ async fn live_network_isolation() {
         "python3 -c \"import socket; socket.create_connection(('1.1.1.1', 443), timeout=5)\"";
     let c = cfg(&[("setup", setup)]);
     let t = prepare(&b, "live-net-setup", &c).await;
-    let vm = vm_name("live-net-setup", 1);
+    let vm = vm_name("live-net-setup", &random_part(), 1);
     b.spawn(&c, &vm, Some(&t)).await.unwrap();
     let r = b.exec(&vm, spec("python3", &["-c", probe])).await.unwrap();
     println!("restored from a template with network: {r:?}");
@@ -596,7 +597,10 @@ while True:
     );
     let c = cfg(&[("setup", &setup)]);
     let t = prepare(&b, "live-stretch", &c).await;
-    let vms = [vm_name("live-stretch", 1), vm_name("live-stretch", 2)];
+    let vms = [
+        vm_name("live-stretch", &random_part(), 1),
+        vm_name("live-stretch", &random_part(), 2),
+    ];
     for vm in &vms {
         b.spawn(&c, vm, Some(&t)).await.unwrap();
     }
@@ -788,7 +792,7 @@ async fn live_exec_latency_vs_idle() {
     let b = backend().await;
     let c = cfg(&[]);
     let t = prepare(&b, "live-idle", &c).await;
-    let vm = vm_name("live-idle", 1);
+    let vm = vm_name("live-idle", &random_part(), 1);
     b.spawn(&c, &vm, Some(&t)).await.unwrap();
     let start = Instant::now();
     let r = b.exec(&vm, spec("true", &[])).await.unwrap();

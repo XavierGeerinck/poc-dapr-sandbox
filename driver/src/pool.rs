@@ -41,7 +41,7 @@
 //!
 //! # Replacement
 //!
-//! Pools of one component share VM names and the template name. A pool that
+//! Pools of one component share a VM name prefix and the template name. A pool that
 //! replaces another ([`Pool::start_after`]) waits, without a bound, until the
 //! old pool has finished every task (in-flight spawns and template
 //! preparation included, and transitively every pool the old one replaced),
@@ -61,6 +61,7 @@ use tracing::{debug, info, warn};
 
 use crate::backend::{BackendError, ExecSpec, VmBackend};
 use crate::config::{Config, Template};
+use crate::ids::random_part;
 
 /// Default for [`PoolOptions::reconcile_grace`] (ruling R9).
 pub const DEFAULT_RECONCILE_GRACE: Duration = Duration::from_secs(60);
@@ -166,11 +167,13 @@ pub fn vm_prefix(component: &str) -> String {
     format!("dsb-{}-", component_hash(component))
 }
 
-/// The name of VM number `counter` of a component:
-/// `dsb-<first 8 hex of sha256(component)>-<counter, at least 6 digits>`.
-/// Names never derive from sandbox IDs.
-pub fn vm_name(component: &str, counter: u64) -> String {
-    format!("dsb-{}-{:06}", component_hash(component), counter)
+/// The name of VM number `counter` of a component's pool:
+/// `dsb-<first 8 hex of sha256(component)>-<random>-<counter, at least 6 digits>`.
+/// `random` is the pool's [`random_part`], so that a later pool, also after a
+/// driver restart, never reuses a name: daprd may still hold it as the
+/// instance ID of another sandbox. Names never derive from sandbox IDs.
+pub fn vm_name(component: &str, random: &str, counter: u64) -> String {
+    format!("{}{random}-{counter:06}", vm_prefix(component))
 }
 
 /// The template name of a component (the prefix without its trailing `-`).
@@ -234,6 +237,8 @@ pub struct Pool {
     backend: Arc<dyn VmBackend>,
     opts: PoolOptions,
 
+    /// This pool's part of its VM names (see [`vm_name`]).
+    random: String,
     counter: AtomicU64,
     state: Mutex<State>,
     stage: watch::Sender<Stage>,
@@ -261,6 +266,7 @@ impl Pool {
             cfg,
             backend,
             opts,
+            random: random_part(),
             counter: AtomicU64::new(0),
             state: Mutex::new(State {
                 phase: Phase::New,
@@ -301,6 +307,7 @@ impl Pool {
     fn next_name(&self) -> String {
         vm_name(
             &self.component,
+            &self.random,
             self.counter.fetch_add(1, Ordering::Relaxed),
         )
     }
@@ -354,7 +361,7 @@ impl Pool {
     async fn run_startup(self: Arc<Self>, previous: Option<Arc<Pool>>) {
         if let Some(prev) = previous {
             // Unbounded: the old pool may still be inside a spawn or a
-            // template preparation for names this pool would reuse.
+            // template preparation, which share this pool's prefix and template.
             prev.wait_closed().await;
             self.counter
                 .fetch_max(prev.counter.load(Ordering::SeqCst), Ordering::SeqCst);
@@ -435,8 +442,7 @@ impl Pool {
         }
     }
 
-    /// Destroys VMs with this pool's prefix left over from an earlier process
-    /// and moves the name counter past them.
+    /// Destroys VMs with this pool's prefix left over from an earlier process.
     async fn reap_leftovers(&self) {
         let names = match self.backend.list(&self.prefix).await {
             Ok(names) => names,
@@ -451,14 +457,6 @@ impl Pool {
             .collect();
         if names.is_empty() {
             return;
-        }
-        if let Some(max) = names
-            .iter()
-            .filter_map(|n| n[self.prefix.len()..].parse::<u64>().ok())
-            .max()
-        {
-            self.counter
-                .fetch_max(max.saturating_add(1), Ordering::Relaxed);
         }
         info!(component = %self.component, count = names.len(), "destroying leftover VMs");
         let mut set = JoinSet::new();

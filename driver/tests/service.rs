@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use dapr_sandbox_microvm::backend::fake::FakeBackend;
 use dapr_sandbox_microvm::backend::{BackendError, ExecResult, VmBackend};
-use dapr_sandbox_microvm::pool::{PoolOptions, vm_name, vm_prefix};
+use dapr_sandbox_microvm::pool::{PoolOptions, vm_prefix};
 use dapr_sandbox_microvm::proto::sandbox_client::SandboxClient;
 use dapr_sandbox_microvm::proto::*;
 use dapr_sandbox_microvm::service::{COMPONENT_HEADER, SandboxService, serve};
@@ -467,7 +467,10 @@ async fn repeated_init_serialises_replacement() {
     let unique: HashSet<&String> = spawned.iter().collect();
     assert_eq!(unique.len(), spawned.len(), "{spawned:?}");
     assert_eq!(h.fake.prepared().len(), 2);
-    assert_eq!(h.fake.vms(), vec![vm_name("a", 2), vm_name("a", 3)]);
+    let vms = h.fake.vms();
+    assert_eq!(vms.len(), 2, "{vms:?}");
+    assert!(vms[0].ends_with("-000002"), "{vms:?}");
+    assert!(vms[1].ends_with("-000003"), "{vms:?}");
 
     let id = h.acquire("a").await.unwrap().instance_id;
     let out = h.exec("a", &id, cmd("echo", &["ok"])).await.unwrap();
@@ -1054,4 +1057,92 @@ fn binary_without_the_feature_rejects_the_microsandbox_backend() {
 fn binary_rejects_unknown_arguments() {
     let out = Command::new(BIN).arg("--bogus").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
+}
+
+/// Starts the binary (with its in-memory backend) on `dir`.
+async fn start_binary(dir: &Path) -> (std::process::Child, SandboxClient<Channel>) {
+    let path = dir.join("microvm.sock");
+    let child = Command::new(BIN)
+        .arg("--socket")
+        .arg(&path)
+        .args(["--backend", "fake", "--state-dir"])
+        .arg(dir.join("state"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for_socket(&path).await;
+    (child, SandboxClient::new(connect(&path).await))
+}
+
+async fn acquire_when_ready(client: &mut SandboxClient<Channel>) -> String {
+    let deadline = Instant::now() + WAIT;
+    while !client
+        .ready(req("microvm", SandboxReadyRequest {}))
+        .await
+        .unwrap()
+        .into_inner()
+        .ready
+    {
+        assert!(Instant::now() < deadline, "component not ready");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    client
+        .acquire(req("microvm", SandboxAcquireRequest::default()))
+        .await
+        .unwrap()
+        .into_inner()
+        .instance_id
+}
+
+/// Restarts the driver process with `signal`, without a new `Init`. A stale
+/// instance ID from before must not reach the VM handed out after.
+async fn stale_id_is_unknown_after_process_restart(signal: &str) {
+    let dir = temp_dir();
+    let (mut child, mut client) = start_binary(dir.path()).await;
+    let properties = HashMap::from([
+        ("image".to_string(), "img".to_string()),
+        ("warmPoolSize".to_string(), "1".to_string()),
+    ]);
+    let init = SandboxInitRequest {
+        metadata: Some(MetadataRequest { properties }),
+    };
+    client.init(req("microvm", init)).await.unwrap();
+    let stale = acquire_when_ready(&mut client).await;
+
+    let kill = Command::new("kill")
+        .args([signal, &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(kill.success());
+    wait_exit(&mut child);
+
+    let (mut child, mut client) = start_binary(dir.path()).await;
+    let new = acquire_when_ready(&mut client).await;
+    let exec = |id: &str| SandboxExecRequest {
+        instance_id: id.to_string(),
+        spec: Some(cmd("true", &[])),
+    };
+    let stale_exec = client.exec(req("microvm", exec(&stale))).await;
+    let release = SandboxReleaseRequest {
+        instance_id: stale.clone(),
+    };
+    let _ = client.release(req("microvm", release)).await;
+    let new_exec = client.exec(req("microvm", exec(&new))).await;
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert_ne!(stale, new, "instance ID reused");
+    assert_eq!(stale_exec.unwrap_err().code(), Code::NotFound);
+    assert!(new_exec.is_ok(), "{new_exec:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stale_id_is_unknown_after_sigterm_and_restart() {
+    stale_id_is_unknown_after_process_restart("-TERM").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stale_id_is_unknown_after_sigkill_and_restart() {
+    stale_id_is_unknown_after_process_restart("-KILL").await;
 }
