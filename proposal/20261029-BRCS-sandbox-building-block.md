@@ -1712,14 +1712,19 @@ without any new sandbox getting an old ID.
     the unfixed driver. Other providers and forced restarts don't need to fail first.
 - **End-to-end test,** with the microVM driver, real VMs, daprd and a real clean restart of the
   driver process.
-  - Sandbox A exists before the restart. After it, the test is set up so that the unfixed driver
-    would have given A's old instance ID to another live sandbox, B. Only then is the stale call
-    sent.
-  - `Exec`, session start, session send, session close and `Release` each have their own run. In
-    each run, A's actor still holds its old instance ID when the call is sent.
-  - For session send and close, B has an open session with the same session ID as the stale call.
-  - B, its session and its VM aren't affected.
-  - Each run must first fail on the unfixed driver.
+  - `Exec`, session start, session send, session close and `Release` each have their own run. Each
+    run uses the same steps on the unfixed and the fixed driver.
+  - **Steps.** Sandbox A exists before the restart, and other sandboxes are created after it. The
+    send and close runs open a session in A before the restart, and sessions in the new sandboxes
+    after it. Only then is the stale call sent, while A's actor still holds its old instance ID.
+    Stale sends and closes use A's old session ID.
+  - **On the unfixed driver,** these steps must give A's old instance ID to a live new sandbox, B.
+    In the send and close runs, B must also have an open session with A's old session ID. Each run
+    must first fail here, because the stale call affects B, its session or its VM.
+  - **On the fixed driver,** neither ID has to match. A fix that also makes session IDs unique can
+    pass.
+  - **What each run checks.** The stale call must not affect any sandbox created after the restart,
+    or any of their sessions or VMs.
 
 **Phase 1 named checks.** The third one, **Fencing after a restart**, is in test 5.
 - **Tokens**
