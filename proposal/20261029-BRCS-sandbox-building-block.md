@@ -315,16 +315,16 @@ Each phase has its own gate, and its work carries the status labels defined in t
   KVM device plugin exists (see [Operational requirements](#operational-requirements)).
 - **State-store calls on the leased path** (*designed*). A leased sandbox would have a record in
   the host app's actor state store, which must meet the state-store requirements in
-  [Phase 1: leases and ownership](#phase-1-leases-and-ownership). Creating, renewing and taking
-  over a sandbox would each write it. A component that enables leases would make every sandbox on it
-  leased, so use a separate component when the lowest latency matters. A component without
-  leases would make no state-store call per sandbox.
+  [Phase 1: leases and ownership](#phase-1-leases-and-ownership). Creating, renewing,
+  taking over and deleting a sandbox would each write it. A component that enables leases would
+  make every sandbox on it leased, so use a separate component when the lowest latency matters.
+  A component without leases would make no state-store call per sandbox.
 - **Host forwarding** (*designed*). When a VM lives beside one daprd and its actor moves, the
   new owner would forward provider calls to that daprd over an internal route. That is an extra
   hop, and a new route that needs a security review.
 - **Waiting for the provider** (*designed*). Create and renew would return only after the
   provider confirms and the record is updated, so a lease operation waits on both the provider
-  and the store. Deleting a leased sandbox would also write its record and wait for the provider.
+  and the store. Deleting a leased sandbox would also wait for the provider.
 - **Interface and test work moves later.** Phase 1 would be built in `dapr-sandbox`, on the PoC's
   gRPC contract, and would not wait for the provider work in components-contrib. So some
   interface and test work would move there later, and phase 1 would first be proven with a
@@ -1191,20 +1191,34 @@ record's states.
 describes the plan.
 
 This is an example of how to use leases and jobs. A separate **controller** app, outside Dapr,
-handles everything that is specific to GitHub. For each job:
-1. **It gets a configuration.** When it receives a queued job, it asks GitHub for the
-   configuration of a runner that runs only one job.
+handles everything that is specific to GitHub. Two kinds of job are involved:
+- **A GitHub job** is a job in a GitHub Actions workflow.
+- **A Dapr job** is the background process described in [Phase 1: jobs](#phase-1-jobs). Here, it
+  runs the GitHub runner.
+
+For each queued GitHub job that it receives, the controller does the following:
+1. **It gets a configuration.** It asks GitHub for the configuration of a runner that takes
+   [at most one GitHub job](https://docs.github.com/en/actions/reference/security/secure-use#using-just-in-time-runners).
 2. **It starts the runner.** It creates a [leased sandbox](#phase-1-leases-and-ownership) and
-   starts the runner in it as a [job](#phase-1-jobs), with the configuration on the job's stdin.
-   A retried Start uses the same activation token, `jobId` and command spec.
-3. **It follows the job.** It renews the lease and polls the job. If the sandbox is lost, it
-   reports the failure, as described below.
-4. **It cleans up.** Once the job has ended, it collects the result. Its last step is to delete
-   the sandbox.
+   starts the runner in it as a Dapr job, with the configuration on the Dapr job's stdin. A
+   retried Start uses the same activation token, `jobId` and command spec.
+3. **It follows the Dapr job.** It renews the lease and polls the Dapr job. If the sandbox is
+   lost, it reports the loss, as described below.
+4. **It cleans up.** Once the Dapr job has ended, it collects the Dapr job's result. Its last step
+   is to delete the sandbox.
+
+**The runner may take a different GitHub job.** GitHub
+[matches GitHub jobs to runners by label and group](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#routing-precedence-for-self-hosted-runners).
+So the runner may take a different matching GitHub job from the one that triggered it, and the
+controller must not assume that the two are the same. The Dapr job's result describes the runner
+process, not a particular GitHub job. Three things are an *open question* for this example:
+- which GitHub job a runner took;
+- how the controller finds that out;
+- where the controller reports a failure.
 
 **The runner's configuration is a secret**
-- **In Dapr.** The configuration is only ever passed on stdin. It is never in the job's arguments
-  or environment in Dapr, in the record or in logs.
+- **In Dapr.** The configuration is only ever passed on stdin. It is never in the Dapr job's
+  arguments or environment, in the record or in logs.
 - **In the VM.** The official runner takes its configuration from an argument or an environment
   variable, not from stdin. So a small wrapper inside the VM reads stdin and sets the variable
   for the runner. The runner then writes the configuration to disk.
@@ -1212,27 +1226,32 @@ handles everything that is specific to GitHub. For each job:
   own code.
 
 **When the sandbox is lost**
+- **What the controller reports.** Until the open questions above are settled, it reports that
+  the runner or its sandbox was lost. It doesn't report that a particular GitHub job failed.
 - **The report says whether the stop was confirmed.** A 410 or *unreachable* error doesn't prove
-  that the job has stopped, and neither does the `lost` state, unless the provider confirmed the
-  stop. The controller never says that the job has stopped without that confirmation. If the API
-  doesn't say that the stop was confirmed, the report says "not confirmed".
-- **The job may still be running, or may not have started yet.** Without a confirmed stop, it
-  could even start for the first time after another owner has reported the sandbox as `lost`
+  that the Dapr job, or any GitHub job that its runner took, has stopped. Neither does the `lost`
+  state. Only the provider's confirmation that the VM has stopped proves that. Without it, the
+  controller never says that either job has stopped. If the API doesn't say that the stop was
+  confirmed, the report says "not confirmed".
+- **The Dapr job may still be running, or may not have started yet.** Without a confirmed stop,
+  it could even start for the first time after another owner has reported the sandbox as `lost`
   (see **What `lost` means** in [Phase 1: leases and ownership](#phase-1-leases-and-ownership)).
+  Its runner could then take a GitHub job.
 - ***Unreachable* isn't `lost`.** The sandbox may become usable again.
-- **The controller doesn't retry.** It never retries the workflow or automatically starts a lost
-  job again, because its steps may already have had side effects. Starting it again could
-  duplicate its effects outside the VM, such as a deployment. Dapr only prevents duplicates when
-  Start is retried with the same activation token. It can't prevent them for a new sandbox or for
-  `Exec` (see **What "never runs twice" covers** in [Phase 1: jobs](#phase-1-jobs)).
+- **The controller doesn't retry.** It never retries the GitHub workflow or automatically starts a
+  lost Dapr job again, because a GitHub job's steps may already have had side effects. Running
+  those steps again could duplicate effects outside the VM, such as a deployment. Dapr only
+  prevents a Dapr job from running twice when Start is retried with the same activation token.
+  It can't prevent duplicates for a new sandbox or for `Exec` (see **What "never runs twice"
+  covers** in [Phase 1: jobs](#phase-1-jobs)).
 
 **Deleting the sandbox.** A delete isn't reported as done until the provider confirms that the VM
 is gone. How a provider proves that is an *open question* (see **Open questions** in
 [Phase 1: leases and ownership](#phase-1-leases-and-ownership)).
 
-**What the example covers.** It is for jobs that need no container engine inside the VM. A job
-that uses Dagger can set `DAGGER_ENGINE` to an existing engine outside the sandbox, if the egress
-rules allow it.
+**What the example covers.** It is for GitHub jobs that need no container engine inside the VM. A
+GitHub job that uses Dagger can set `DAGGER_ENGINE` to an existing engine outside the sandbox, if
+the egress rules allow it.
 
 #### Phase 1: security
 
@@ -1247,7 +1266,7 @@ requirements:
   - A leased sandbox belongs to the app ID and namespace that created it. They come from the
     verified mTLS identity, never from a request field.
   - Only that app can use, renew or delete the sandbox. Sharing one is future work.
-- **mTLS.** Leases and jobs require it. Without it, daprd refuses to load the component. A
+- **mTLS.** Leases and Dapr jobs require it. Without it, daprd refuses to load the component. A
   development-only opt-out must be explicit, log a warning and be refused on Kubernetes.
 - **Egress** (outbound network)
   - It is denied by default. Rules allow specific destinations and ports.
@@ -1258,7 +1277,7 @@ requirements:
   - The syntax of the rules and how they are enforced are an *open question*. Any answer must
     meet the requirements above.
 - **Secrets.** They are kept out of Dapr's state, logs and traces. Templates and warm VMs contain
-  no job secrets. Code in the VM can still read any secret given to it.
+  no secrets for GitHub jobs or Dapr jobs. Code in the VM can still read any secret given to it.
 - **Reviews.** Two changes need a security review: the existing ACL change (see
   [Upstream changes in the PoC branch](#upstream-changes-in-the-poc-branch)), which is reviewed
   in phase 0, and the new host-to-host route.
@@ -1285,37 +1304,61 @@ describes the plan.
   [dapr/dashboard](https://github.com/dapr/dashboard), is archived.
 
 **What phase 1 adds**
-- **States.** Each sandbox is counted once, as *starting*, *running*, *leased*, *unreachable* or
-  *releasing*. These are monitoring states, not the states stored in the
-  [record](#phase-1-leases-and-ownership). A `released` sandbox isn't live, so it isn't counted.
-  Recently lost sandboxes are counted separately, and `lost` doesn't mean that the VM has
-  stopped.
+- **States.** Each sandbox that is counted has one state: *starting*, *running*, *leased*,
+  *unreachable* or *releasing*. These are monitoring states, not the states stored in the
+  [record](#phase-1-leases-and-ownership).
+  - ***Releasing* comes before *unreachable*.** A releasing sandbox that can't be reached still
+    counts as *releasing*.
+  - **In-memory tracking.** Starting, running, releasing and unleased states come from new
+    in-memory tracking on the daprd that hosts them.
+  - **Releasing without a lease.** An unleased sandbox counts as *releasing* from when its actor
+    is removed until the `Release` call returns. That doesn't prove that the VM is gone.
+  - **Released and lost.** A `released` sandbox isn't live, so it isn't counted. Recently lost
+    sandboxes are counted separately, and `lost` doesn't mean that the VM has stopped.
 - **Metrics,** per host and component. Sandbox IDs are never metric labels, because there can be
-  too many of them. The metrics cover:
-  - sandboxes by state, and lost sandboxes;
-  - warm, live and filling VMs, and capacity;
-  - the acquire path and latency, and `Exec` latency;
-  - jobs by result;
-  - lease renewals and expiries;
-  - owner takeovers (when a new activation of the actor takes over a leased sandbox).
+  too many of them.
+  - **State counts** use the VM's host. For *starting*, that is the intended host. So a sandbox
+    whose actor has moved is counted once.
+  - **All other metrics** use the host that records them:
+    - lost sandboxes;
+    - warm, live and filling VMs, and capacity;
+    - the acquire path and latency, and `Exec` latency;
+    - Dapr jobs by result;
+    - lease renewals and expiries;
+    - owner takeovers (when a new activation of the actor takes over a leased sandbox).
 - **Counts from the provider.** The optional stats RPC (see
   [Proposed driver contract changes](#proposed-driver-contract-changes)) supplies the warm,
   filling and capacity figures. Without it, they show as unknown, never as zero.
-- **A paginated list** (proposed API). Each entry has the sandbox's ID, component, state, host,
-  age and lease time left. It never includes commands, output, activation tokens or secrets.
-  - **Where the data comes from.** Unleased sandboxes come from each host's memory, with no
-    state-store calls. Leased ones are reconciled with their records.
-  - **What may be out of date.** The result says when it was collected and which hosts didn't
-    answer. A host that didn't answer is never shown as having no sandboxes.
+- **A paginated list** (proposed API). Each entry has the sandbox's ID, component, state, age
+  and lease time left. It also has two hosts (proposed fields): the VM's host and the actor's
+  host. Either can be unknown. The list never includes commands, output, activation tokens or
+  secrets.
+  - **Where the data comes from.** Unleased sandboxes come from the in-memory tracking, with no
+    state-store calls. Leased ones are reconciled with the records that can be found (see the
+    open questions below).
+  - **What may be missing or out of date.** The result says when it was collected, which hosts
+    didn't answer and which parts may be incomplete. A host that didn't
+    answer is never shown as having no sandboxes.
   - **Lost sandboxes.** If the list shows them, their entries say whether the stop was confirmed.
     When no actor is active, how a record becomes `lost` and is later removed is an
     *open question* (see **Open questions** in
     [Phase 1: leases and ownership](#phase-1-leases-and-ownership)).
-  - **Access.** An app sees only the sandboxes that it created. Seeing all of them needs a
-    separate operator permission. Unleased sandboxes don't record a creator today, so only
+  - **Access.** An app can only list sandboxes that it created. Listing other apps' sandboxes
+    needs a separate operator permission. Unleased sandboxes don't record a creator today, so only
     operators can list them in phase 1.
 - **A Grafana dashboard** for the metrics, next to Dapr's existing ones. This proposal doesn't
-  promise a new web UI. The list API supports per-sandbox views, like the grid below.
+  promise a new web UI. The list API supports per-sandbox views, like the grid below. Its two
+  hosts can show that an actor has moved, when both are known.
+
+**Open questions for monitoring** (each an *open question*):
+- **Finding records.** How are leased sandboxes' records found when no actor is active? This is
+  separate from what marks those records `lost` and later removes them (see **Sandboxes without
+  an active actor** under **Open questions** in
+  [Phase 1: leases and ownership](#phase-1-leases-and-ownership)).
+- **Actors on another host.** How does the VM's host learn the state of a sandbox whose actor is
+  elsewhere?
+
+Until these are settled, the list and the state counts may be incomplete.
 
 ![Illustrative overview of 24 sandboxes by state on three hosts. One actor has moved from sandbox-pool-0 to sandbox-pool-1 while its VM keeps running on sandbox-pool-0. sandbox-pool-2 is not responding.](resources/20261029-BRCS-sandbox-building-block/sandbox-overview.svg)
 
@@ -1323,16 +1366,17 @@ describes the plan.
 
 How to read it:
 - **The actor that moved.** The marked sandbox's VM runs on `sandbox-pool-0`, but its actor has
-  moved to `sandbox-pool-1`. The VM stays where it is because the sandbox is leased. It counts
-  towards the live sandboxes of `sandbox-pool-0`, because the host cards count each sandbox where
-  its VM runs.
+  moved to `sandbox-pool-1`. The VM stays where it is because the sandbox is leased. The sandbox
+  is counted once, under `sandbox-pool-0`, because state counts use the VM's host. How that host
+  learns the sandbox's state is one of the open questions above.
 - **Leased and running don't overlap.** *Leased* means running with an active lease, and *running*
-  means running without one. So each sandbox is counted once, and the five states add up to 24.
-  The sandbox that was lost in the last hour isn't one of the 24.
+  means running without one. In this example, the five states add up to 24, and the sandbox that
+  was lost in the last hour isn't one of them. Real totals may be incomplete, because of the open
+  questions above and any hosts that didn't answer.
 - **A host that doesn't answer isn't shown as empty.** `sandbox-pool-2` shows "No response" and
-  its last known count, 1 live. That sandbox is still part of the total: 11 + 12 + 1 = 24. The
-  last known count may be out of date, and doesn't show that the VM is still running or has
-  stopped.
+  its last known count, 1 live. That sandbox is still part of the example's total:
+  11 + 12 + 1 = 24. The last known count may be out of date, and doesn't show that the VM is
+  still running or has stopped.
 - **Capacity counts sandboxes only.** Warm VMs aren't part of it.
 
 #### Phases 2 and 3: outline
@@ -1471,9 +1515,9 @@ this work is built.
 - **Sandboxes are lost on placement changes, and a command running during the change is cut
   short** (see [Lost sandboxes](#lost-sandboxes)).
   - **What the phases would cover.** Saving and restoring state that must survive is planned for
-    phase 3. Phase 1 covers only sandboxes with a lease: the VM and its job can survive a move, as
-    long as the VM's host stays. An `Exec` can still be cut short, even with a lease. Sandboxes
-    without a lease are still lost. Addressed in phase 1.
+    phase 3. Phase 1 covers only sandboxes with a lease: the VM and its Dapr job can survive a
+    move, as long as the VM's host stays. An `Exec` can still be cut short, even with a lease.
+    Sandboxes without a lease are still lost. Addressed in phase 1.
 - **A full host blocks caller-chosen IDs.** The same ID keeps getting 429 until that host has
   capacity (see [Full hosts](#full-hosts)). Not addressed by these phases.
 - **The template holds a warm disk and page cache only.**
