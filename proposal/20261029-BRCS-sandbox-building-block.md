@@ -1,25 +1,74 @@
-# Sandbox building block: isolated microVMs addressed as Dapr actors
+# Sandbox building block: isolated environments managed by Dapr actors
 
 * Author(s): Xavier Geerinck
 * State: Draft
 * Discussion: [dapr/proposals#110](https://github.com/dapr/proposals/issues/110)
 * Proof of concept: [XavierGeerinck/poc-dapr-sandbox](https://github.com/XavierGeerinck/poc-dapr-sandbox) (driver, benchmark, deploy scripts, raw results) and the Dapr branch [feat/sandbox-building-block](https://github.com/XavierGeerinck/dapr/tree/feat/sandbox-building-block)
-* Updated: 2026-10-29
+* Updated: 2026-11-30
 * Flags: B (building block), R (runtime), C (components), S (SDKs)
 
 ## Overview
 
+Dapr gives each isolated environment a stable ID and manages its lifecycle through actors.
+Providers supply the isolation.
+
+MicroVMs are the main use, but the contract doesn't require one.
+
 > Paths such as `results/…`, `bench/`, `deploy/` and `proposal/dapr-poc-patches/` refer to the [proof-of-concept repository](https://github.com/XavierGeerinck/poc-dapr-sandbox). Result summaries and charts are also in [`resources/20261029-BRCS-sandbox-building-block/`](resources/20261029-BRCS-sandbox-building-block/).
 
 This proposal adds an alpha **Sandbox** building block to Dapr. A sandbox is an isolated
-environment, here a microVM, in which an app runs commands it does not trust.
+environment, usually a microVM, in which an app runs commands it does not trust.
 
-**What it is**
+**Status labels.** Part of this proposal is built and measured, and part is only designed. Each
+feature carries one of four labels, so that planned work never reads as built:
+- *measured*: built in the PoC and timed. The numbers are in
+  [Acceptance Criteria](#acceptance-criteria).
+- *built, not measured*: built in the PoC, with no benchmark behind it.
+- *designed*: described in this proposal. Nothing of it is built.
+- *open question*: not decided. The proposal says what has to be decided.
+
+**Lifecycles and capabilities.** A sandbox has one of two lifecycles, and a component can ask for
+optional capabilities:
+- **Disposable.** The VM is discarded on delete or when idle. A sandbox with a lease is
+  discarded on delete or when the lease ends, and the idle timeout doesn't apply to it. Without
+  a lease, the VM is lost when its actor moves, as in the PoC.
+- **Persistent.** The sandbox exists until an explicit delete. Deactivating its actor never
+  deletes it.
+- **Capabilities** are optional extras, such as outbound network, background jobs and leases. A
+  component asks for the ones it needs, and its provider must support them.
+
+The PoC has only the disposable lifecycle without leases. Leases, the persistent lifecycle and
+the capabilities are *designed*. The Design section describes them.
+
+| Use case | Lifecycle | Capabilities | Status |
+|---|---|---|---|
+| Functions, short agent tasks | Disposable | None | *Measured* (warm pool, no leases) |
+| GitHub runner | Disposable | Egress, jobs, leases | *Designed*, phase 1 |
+| Dagger engine | Persistent | Egress, jobs, disk, endpoint | *Designed* in outline, phase 2 |
+| Notebooks, long-lived agents | Persistent | Per-sandbox settings; disk (phase 2) or suspend (phase 3); egress if needed | *Designed* in outline, phases 2 and 3 |
+
+The GitHub runner can already use a separately hosted Dagger engine in phase 1. Hosting the
+engine in a sandbox is phase 2.
+
+**Phases.** The work comes in four phases, and each has its own gate (see
+[Acceptance Criteria](#acceptance-criteria)). A later phase never holds up an earlier one. The
+proposal gives the order and the gates, not dates.
+- **Phase 0: move the PoC.** Move the PoC into `dapr-sandbox` and keep it working. *Measured* for
+  the exec paths, *built, not measured* for the rest.
+- **Phase 1: GitHub runner.** *Designed.* A leased disposable sandbox that outlives its actor,
+  background jobs, outbound network under rules, and monitoring.
+- **Phase 2: Dagger engine.** *Designed* in outline, with open questions. The persistent
+  lifecycle, a disk with one writer at a time, and a private endpoint.
+- **Phase 3: suspend and resume.** *Designed* in outline, with open questions. Saving and
+  resuming memory and disk under the same sandbox ID.
+
+**What it is, as built in the PoC**
 - A sandbox ID is a Dapr actor ID. It belongs to an internal actor type that daprd hosts
   itself, the way it hosts workflow actors.
-- The VM comes from a **driver**: a Dapr component behind a gRPC contract that does not depend
-  on any one VMM.
-- The first call for an unknown ID activates it. The driver then does one of three things:
+- The isolation comes from a **provider**. In the PoC that is a **driver**: a Dapr component
+  behind a gRPC contract that does not depend on any one VMM.
+- The first call for an unknown ID activates it. (That is the disposable lifecycle without a
+  lease. A leased sandbox would be created explicitly.) The driver then does one of three things:
   - hands out a running VM from a warm pool (POOL);
   - restores one from a template snapshot (RESTORE);
   - boots one (BOOT).
@@ -40,10 +89,13 @@ environment, here a microVM, in which an app runs commands it does not trust.
   a bare-metal Linux host with KVM.
 - **Metric.** The time from the caller's sidecar receiving the request to it sending the
   response.
-- **Result.** For a new sandbox ID served from the warm pool, the first command ran at:
+- **Result, for disposable sandboxes without leases only.** For a new sandbox ID served from the
+  warm pool, the first command ran at:
   - p99 16.44 ms when requests came one after another (482 of 500 requests; the other 18
     found the pool empty and were served by a restore, see the caveats);
   - p99 11.36 ms at 20 new sandboxes per second per host pod (all 3600 from the pool).
+- **Not covered.** Leases, jobs, egress and persistence don't exist in the PoC, so none of these
+  numbers applies to them.
 - **Routing.** Every request crossed pods, because the caller pod hosts no sandboxes.
 - [Acceptance Criteria](#acceptance-criteria) has the details and the caveats.
 
@@ -54,6 +106,17 @@ environment, here a microVM, in which an app runs commands it does not trust.
   agents, function execution, notebooks.
 - The environment must start fast, behave the same on a laptop and on Kubernetes, and not
   require a separate orchestration system.
+
+**Two CI use cases** show why one lifecycle is not enough:
+- **A GitHub Actions runner** (see GitHub's
+  [self-hosted runner reference](https://docs.github.com/en/actions/reference/runners/self-hosted-runners))
+  is disposable. It runs one job, and its sandbox is deleted afterwards, as for a function. But
+  it needs outbound network, and its jobs can run for a long time. In the PoC, pool VMs have no
+  network, are released when idle and are lost when their actor moves, so a long job doesn't fit.
+- **A Dagger engine** is persistent. Dagger's
+  [self-hosting guide](https://github.com/dagger/dagger/blob/main/docs/current_docs/self-hosting/index.mdx)
+  says not to run engines on ephemeral machines, because each starts with an empty cache. The
+  engine's disk must therefore outlive its VM.
 
 **What exists today**
 - **Kata Containers** gives each pod its own VM. A new sandbox is then a new pod, so it pays for
@@ -77,20 +140,42 @@ environment, here a microVM, in which an app runs commands it does not trust.
 A sandbox maps onto this directly: the sandbox is the actor, and its VM is the actor's state in
 memory.
 
+That holds for a disposable sandbox without a lease. Actors alone can't keep a VM when its actor
+moves. So phase 1 would add leases (*designed*): a leased VM would outlive its actor, and a
+record in the host app's actor state store would say where it runs. Only components that enable
+leases would pay for it.
+
 ## Related Items
 
 ### Related proposals
 
-None filed. This proposal builds on two things that exist:
+None filed for sandboxes. This proposal builds on two things that exist, and relates to one open
+proposal:
 - **Workflows' internal actor targets.** The sandbox target is modelled on them.
-- **The binary store alpha API** (`/v1.0-alpha1/binarystore/{name}/{fileName}`). It is the
-  candidate target for the flexible profile's save and restore (phase 2).
+- **The binary store alpha API** (`/v1.0-alpha1/binarystore/{name}/{fileName}`). It is a
+  candidate place to store snapshots for phase 3, suspend and resume. Where snapshots are
+  stored is an *open question*.
+- **[dapr/proposals#97](https://github.com/dapr/proposals/pull/97) (sticky actors).** It would
+  make actor moves rarer, but this proposal does not depend on it: #97 is still open, and it
+  deactivates sticky actors when a host's stream disconnects. A leased VM must survive a move
+  either way.
 
 ### Related issues
 
 - **dapr/dapr#9128 (multi-cluster).** A Dapr maintainer confirmed there that multi-cluster
   would need a shared scheduler, a flat network and a shared trust domain. Cross-cluster
   sandboxes are therefore future work here.
+- **[dapr/dapr#10939](https://github.com/dapr/dapr/issues/10939) (v1.20.0 release planning).**
+  It lists this proposal as under consideration, to start as a proof of concept in the Dapr
+  sandbox and merge into the runtime only if it works. It raises two questions: most microVMs
+  are written in Rust while the runtime and components are Go, and it says the proposal needs
+  "global workflow state". This design uses actor state for leased and persistent sandboxes, and
+  no workflow state; what the plan means by "global workflow state" is an *open question*. This
+  proposal makes no commitment to v1.20 or to any date.
+- **[dapr/dapr-agents#939](https://github.com/dapr/dapr-agents/issues/939) (community
+  follow-ups).** A comment there asks whether this building block could also wrap an external
+  orchestrator such as Agent Substrate, and the reply asks for flexible support for different
+  sandbox projects. See the alternatives below.
 - **[dapr/proposals#110](https://github.com/dapr/proposals/issues/110)**, the discussion issue for this proposal.
 - **An upstream issue for microsandbox** about a guest-kernel exec delay that the PoC found and
   worked around (see [Findings](#what-the-measurements-showed)). Drafted in
@@ -100,19 +185,47 @@ None filed. This proposal builds on two things that exist:
 
 ### In scope
 
-- **The fast profile** (functions, AI agents), built and measured in the PoC.
-- **The flexible profile** (notebooks), described only.
-- **One API for both profiles.** It covers one-shot exec, long-lived sessions, create with a
-  sidecar-chosen ID, and delete.
-- **The driver contract.** It does not depend on a VMM, so other drivers can implement it.
+Each phase has its own gate, and its work carries the status labels defined in the Overview.
 
-[Two profiles](#two-profiles) describes both.
+- **Phase 0: move the PoC.** *Measured* for the exec paths, *built, not measured* for the rest.
+  - **The disposable lifecycle without leases** (functions, AI agents), built and measured in
+    the PoC.
+  - **One API.** It covers one-shot exec, long-lived sessions, create with a sidecar-chosen ID,
+    and delete.
+  - **The driver contract.** It does not depend on a VMM, so other drivers can implement it.
+  - **The move.** The PoC would go into `dapr-sandbox`, once a repository exists. It must build
+    and pass its tests there, the benchmark must still pass the existing gate, and the security
+    review of the ACL change must be finished.
+- **Phase 1: GitHub runner** (*designed*).
+  - **Leases.** A disposable VM that outlives its actor for a limited time, with a record,
+    fencing and forwarding to the VM's host.
+  - **Jobs.** Background processes with status, output and cancel.
+  - **Egress and security.** Outbound network denied unless a rule allows it; each leased
+    sandbox bound to the app that created it; mTLS required.
+  - **Monitoring.** Metrics, a paginated list and a Grafana dashboard.
+  - **A runner controller** outside Dapr, as the example use case.
+  - **Driver contract changes**, with contract tests for each capability.
+- **Phase 2: Dagger engine** (*designed* in outline).
+  - **The persistent lifecycle,** with explicit create and delete and per-sandbox settings.
+  - **Disk and endpoint capabilities.**
+  - **A feasibility spike first,** because Dagger in microsandbox is untested.
+- **Phase 3: suspend and resume** (*designed* in outline).
+  - **The suspend capability,** which replaces the earlier idea of saving and restoring a
+    sandbox to the binary store.
+
+The Lifecycles subsection of the Design section describes the lifecycles and capabilities.
 
 ### Not in scope (future work)
 
-- **The flexible profile's save and restore to the binary store** (phase 2).
-- **Cross-cluster sandboxes.** Placement and the scheduler are per cluster. dapr/dapr#9128
-  lists what multi-cluster would need.
+**Not in the proposed product**
+- A CI scheduler, GitHub webhooks or runner registration.
+- Management of Dagger's cache.
+- **Multi-cluster, or cross-cluster, sandboxes.** Placement and the scheduler are per cluster.
+  dapr/dapr#9128 lists what multi-cluster would need.
+- Live migration of VMs between hosts.
+- Surviving the loss of a VM's host, in phase 1.
+
+**Future work that no phase covers**
 - **A Cloud Hypervisor driver for `/dev/mshv`**, which AKS Pod Sandboxing nodes use.
   libkrun and microsandbox do not support mshv; Cloud Hypervisor does.
 - **Native Windows (WHP).** Pluggable components use Unix domain sockets, and Dapr's own tests
@@ -124,10 +237,9 @@ None filed. This proposal builds on two things that exist:
   [Known limitations](#known-limitations)).
 - **Warm-pool refill tuning.** Refill throughput is the next bottleneck (see
   [Findings](#what-the-measurements-showed)).
-- **Production hardening:**
-  - a per-sandbox owner binding;
-  - multi-tenancy policy;
-  - a network egress policy beyond "no network".
+- **Production hardening** that phase 1 doesn't cover:
+  - a per-sandbox owner binding for unleased sandboxes, which is still needed before beta;
+  - multi-tenancy policy.
 
 ### Alternatives considered
 
@@ -153,26 +265,67 @@ None filed. This proposal builds on two things that exist:
    controller, where each sandbox is a pod and isolation comes from the pod's runtime class.
    - It needs a cluster, so it does not give the same API on a laptop.
    - It does not use Dapr's addressing, mTLS identities or resiliency policies.
+   - **It is also the first planned components-contrib provider** (*designed*, not built or
+     published): `sandbox.agentsandbox`. Dapr would then keep the sandbox IDs, routing, access
+     control and idle cleanup, and agent-sandbox would supply the isolated environment. It would
+     start as core-only, without leases.
+   - It is a different project from Agent Substrate (alternative 5).
 4. **Azure Container Apps dynamic sessions.** A managed service with sessions keyed by an
    identifier and a pre-warmed pool. It is Azure-only and cannot run self-hosted or on another
    cluster.
-5. **Workflows-style internal actors in daprd. This is the proposal.** It reuses placement,
-   routing, turn-based locking, idle deactivation and mTLS. The new parts are:
+5. **Agent Substrate.** It is a different project from kubernetes-sigs/agent-sandbox
+   (alternative 3). It was raised in
+   [dapr/dapr-agents#939](https://github.com/dapr/dapr-agents/issues/939).
+   - **As an alternative:** choose it when you want its Kubernetes control plane directly. It
+     doesn't give you Dapr's API, Dapr identities or self-hosted mode.
+   - **As a provider** (*open question*, untested): a Substrate provider is possible, if Dapr
+     keeps the sandbox ID, access control and idle policy, and Substrate keeps the physical
+     placement and the snapshots, with Dapr storing a reference. Any such provider must answer
+     how to run commands (its control API has no exec call), how to map release and delete
+     without losing state, how to enforce generations, and how to reconcile two idle policies.
+     If Dapr couldn't keep its role, that would be a separate integration, not a provider.
+   - This proposal doesn't ask for or plan a Substrate proof of concept, and no phase depends on
+     one.
+6. **OpenSandbox (alibaba/OpenSandbox).** Considered as the first provider, and dropped. Its
+   lifecycle server duplicates what Dapr's actors already do. The part Dapr would need from it,
+   warm pods plus an exec agent, is what agent-sandbox offers on its own, as Kubernetes custom
+   resources with no extra server.
+7. **Workflows-style internal actors in daprd. This is the proposal.** It reuses placement,
+   routing, turn-based locking, idle deactivation and mTLS. Dapr keeps the sandbox ID, access
+   control and idle policy for every provider. The new parts are:
    - one actor target;
    - one component category;
-   - one API group.
+   - one API group;
+   - later, as capabilities by phase: leases and jobs (phase 1), disk and endpoint (phase 2),
+     suspend (phase 3).
 
 ### Trade-offs
 
 **Trade-offs made**
-- **Speed for durability.** The fast profile keeps no state outside the VM, so the hot path has
-  no state-store write. The cost: a sandbox is lost when placement moves it (see
-  [Lost sandboxes](#lost-sandboxes)).
+- **Speed for durability.** A disposable sandbox without a lease keeps no state outside the VM,
+  so the hot path has no state-store write. The cost: such a sandbox is lost when placement
+  moves it (see [Lost sandboxes](#lost-sandboxes)). Phase 1's leases are the answer for a job
+  that must survive a move, and they have their own costs, below.
 - **Generality for simplicity.** The template guarantees a warm disk and page cache only, not a
   running interpreter with libraries already imported (see
   [Known limitations](#known-limitations)).
 - **Privileges.** On Kubernetes, the host deployment's driver container runs privileged until a
   KVM device plugin exists (see [Operational requirements](#operational-requirements)).
+- **State-store calls on the leased path** (*designed*). A leased sandbox would have a record in
+  the host app's actor state store, which must support ETags. Creating, renewing and taking over
+  a sandbox would each write it. A component that enables leases would make every sandbox on it
+  leased, so use a separate component when the lowest latency matters. A component without
+  leases would make no state-store call per sandbox.
+- **Host forwarding** (*designed*). When a VM lives beside one daprd and its actor moves, the
+  new owner would forward provider calls to that daprd over an internal route. That is an extra
+  hop, and a new route that needs a security review.
+- **Waiting for the provider** (*designed*). Create and renew would return only after the
+  provider confirms and the record is updated, so a lease operation waits on both the provider
+  and the store.
+- **Interface and test work moves later.** Phase 1 would be built in `dapr-sandbox`, on the PoC's
+  gRPC contract, and would not wait for the provider work in components-contrib. So some
+  interface and test work would move there later, and phase 1 would first be proven with a
+  single microVM driver.
 
 **Advantages**
 - One API on a laptop (self-hosted) and on Kubernetes.
