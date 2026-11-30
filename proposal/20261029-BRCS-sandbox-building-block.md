@@ -1115,6 +1115,7 @@ record's states.
 
 **Open questions** for phase 1 (each an *open question*):
 - **How VMs end on time when the driver stops:** with the driver, or through a separate watchdog.
+  A frozen driver hasn't exited, so ending VMs when the driver exits isn't enough.
 - **How hosts are identified.** Phase 1 has to prove whether a pod that keeps its identity across
   a daprd container restart can serve as the host ID. Whatever the form, the ID must be unique to
   the host pod, as described above.
@@ -1386,6 +1387,7 @@ describes the plan.
 - **Several entries for one unleased ID.** How does the list tell them apart without exposing
   activation tokens?
 - **Live VMs.** How is the live-VM metric defined, and where does it come from?
+- **Incomplete metrics.** How do metrics show that their counts may be incomplete?
 
 The list, the state counts and the counts of lost sandboxes may be incomplete. Answering these
 questions won't make a result complete when hosts don't answer.
@@ -1699,17 +1701,21 @@ run in `dapr-sandbox`, once a repository exists.
 [Phase 1: the GitHub runner](#phase-1-the-github-runner) explains the difference between a GitHub
 job and a Dapr job. "By its deadline" allows for the provider's documented margin.
 
-1. **A long GitHub job.** A real GitHub job that runs for longer than the idle timeout completes.
-   Its sandbox is then deleted, and the provider confirms that the VM is gone.
-2. **An actor move.** Test 1 also passes when the actor is moved during the GitHub job. The test
-   confirms that the owner changed, and that the VM, the activation token and the Dapr job's
-   process did not.
+1. **Long jobs**
+   - **A GitHub job.** A real GitHub job that runs for longer than the idle timeout completes. Its
+     sandbox is then deleted, and the provider confirms that the VM is gone.
+   - **No calls.** A leased sandbox with a running Dapr job gets no calls, including polls and
+     renewals, for longer than the idle timeout but within its lease. It survives, and the Dapr job
+     isn't stopped.
+2. **An actor move.** The GitHub job part of test 1 also passes when the actor is moved during
+   that job. The test confirms that the owner changed, and that the VM, the activation token and
+   the Dapr job's process did not.
 3. **Retried Starts.** A Start is retried with the same token, including during the move in test 2,
    and after the sandbox is lost, expired or deleted, and after its record is removed.
    - No retry ever runs the Dapr job twice, reaches another VM or creates a sandbox.
    - An owner that has seen the record's final state, or that finds no record or a different token,
-     answers 410 `ERR_SANDBOX_LOST`. Before that, while the record is `active`, a
-     retry may get *unreachable*.
+     answers 410 `ERR_SANDBOX_LOST`. Before that, while the record is `active`, a retry
+     may get *unreachable*.
 4. **A returning owner.** An old owner is cut off and then returns. Once the new owner's claim is
    confirmed, the VM's host rejects the old owner's calls. This doesn't test whether work accepted
    before the claim has stopped.
@@ -1721,8 +1727,9 @@ job and a Dapr job. "By its deadline" allows for the provider's documented margi
    lifetime.
 7. **Host loss and failed creates**
    - **The VM's host is killed.** The controller reports that the runner or its sandbox was lost,
-     and whether the stop was confirmed. It doesn't claim that a particular GitHub job failed. It
-     doesn't rerun the workflow or start the lost Dapr job again.
+     and whether the stop was confirmed. It doesn't report that a particular GitHub job failed
+     unless it has confirmed which GitHub job the runner took and that this job failed. It doesn't
+     rerun the workflow or start the lost Dapr job again.
    - **The `active` record becomes `lost`** once the stop is confirmed or the recorded expiry plus
      the margin has passed, and not before. This happens even when no actor is active.
    - **daprd is made to fail at each step of create.** No Dapr job starts before a create
@@ -1737,9 +1744,11 @@ job and a Dapr job. "By its deadline" allows for the provider's documented margi
    no state-store calls per sandbox, and the benchmark gate still passes.
 10. **Metrics and the list.** Both are checked through a create, an actor move, an expiry and a
     host failure.
-    - They match the real sandboxes, but only for what can be observed. When hosts don't answer or
-      data is missing, both show that the results may be incomplete. Hosts that don't answer are
-      reported.
+    - They match the real sandboxes, but only for what can be observed.
+    - The list says which hosts didn't answer and what may be incomplete.
+    - Metrics never show missing data as zero. How they show that their counts may be incomplete is
+      an *open question* (see **Open questions for monitoring** in
+      [Phase 1: monitoring](#phase-1-monitoring)). It must be settled before this test is run.
     - If an unleased ID is used again before the `Release` call for its old VM returns, the list
       has two entries that can be told apart. "Returns" doesn't mean that the VM is gone.
     - An app without the operator permission can't list another app's sandboxes.
@@ -1761,6 +1770,13 @@ job and a Dapr job. "By its deadline" allows for the provider's documented margi
     - Whatever an old owner does in that time, retries with the same token never run the Dapr job
       twice or reach another VM.
     - Nothing reports the VM as stopped without confirmation.
+15. **Removals and cleanup.** The open questions behind this test must be settled before it is run
+    (see **Open questions** in [Phase 1: leases and ownership](#phase-1-leases-and-ownership)).
+    - Planned removal of a host that has leases on it, and removal of a component, honour existing
+      leases up to the documented drain limit.
+    - Records of sandboxes with no active actor, including those of failed creates, reach a final
+      state. They are removed once their retention time has passed.
+    - Failed creates are limited as documented.
 
 **Phase dependencies.** Phase 1 depends on phase 0. Phase 2 builds on phase 1's ownership rules,
 and phase 3 on phase 2's persistent lifecycle. A later phase never holds up an earlier one.
@@ -2058,6 +2074,7 @@ linked sections have the details.
   configuration.
 - [ ] The record: its states, stop status and maximum lifetime, compare-and-swap updates, and how
   long it is kept. This includes marking records `lost` and removing them when no actor is active.
+- [ ] A documented limit on failed creates.
 - [ ] Explicit create, renewal and delete, with the activation token required on calls to leased
   sandboxes, and the *unreachable* error.
 - [ ] Takeover by a new owner, with a new owner ID and generation, and the rules for replaced
@@ -2065,7 +2082,8 @@ linked sections have the details.
 - [ ] The host locator and the host-to-host route.
 - [ ] Lease deadlines and maximum lifetimes that the provider enforces, including when daprd or the
   driver has stopped.
-- [ ] Host drains. Component removal that honours existing leases, with a separate forced cleanup.
+- [ ] Host drains and component removal that honour existing leases up to the documented drain
+  limit, with a separate forced cleanup.
 
 *Jobs* (see [Phase 1: jobs](#phase-1-jobs))
 - [ ] The job API: one `jobId` per VM lifetime, bounded output, safe retries of Start, and specs
@@ -2087,7 +2105,8 @@ linked sections have the details.
 - [ ] Metrics, per host and component: sandboxes by state; pool depth (warm VMs), live and filling
   VMs, and capacity; acquire path, and acquire (activation) latency; `Exec` latency; Dapr jobs by
   result; lease renewals and expiries; owner takeovers; and lost sandboxes. Sandbox IDs are never
-  labels.
+  labels, and missing data never shows as zero. How metrics show that their counts may be
+  incomplete is an *open question*.
 - [ ] Tracking of unleased sandboxes in daprd's memory, and the paginated list, with its access
   rules and operator permission. The list shows what may be missing.
 - [ ] A Grafana dashboard for the metrics.
@@ -2095,7 +2114,7 @@ linked sections have the details.
 *Open questions and the gate*
 - [ ] Answer the phase 1 open questions in the sections linked above. The
   [phase 1 gate](#phase-gates) says which ones it needs, and which are optional.
-- [ ] Pass all 14 phase 1 tests.
+- [ ] Pass all 15 phase 1 tests.
 
 **Phase 2** (see [Phases 2 and 3: outline](#phases-2-and-3-outline))
 - [ ] A spike to find out whether Dagger works in microsandbox. This comes first.
@@ -2120,7 +2139,7 @@ linked sections have the details.
 **Before beta, and other work**
 
 *Needed before beta*
-- [ ] Per-sandbox owner binding for unleased sandboxes, or access control for sandbox actor calls.
+- [ ] Per-sandbox owner binding for unleased sandboxes.
 - [ ] End-to-end tests on Kubernetes in the dapr/dapr e2e suite.
 - [ ] Alpha client methods in the Go, Python, .NET, Java and JavaScript SDKs.
 - [ ] Decide where drivers live: `components-contrib` or separate repositories.
