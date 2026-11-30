@@ -6,7 +6,7 @@ dapr/dapr, based on `v1.19.0`. Local draft, not opened.*
 # Description
 
 This branch is a proof of concept for an alpha **Sandbox** building block. The proposal is
-`proposal/20261028-BRCS-sandbox-building-block.md` (a dapr/proposals PR, not yet opened).
+`proposal/20261029-BRCS-sandbox-building-block.md` (a dapr/proposals PR, not yet opened).
 
 **What a sandbox is**
 - An isolated environment in which an app runs commands it does not trust.

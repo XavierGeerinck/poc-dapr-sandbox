@@ -6,7 +6,7 @@ Result: on kind on a bare-metal Linux host with KVM, a new sandbox ID served fro
 
 - [Design spec](docs/superpowers/specs/2026-10-28-dapr-sandbox-building-block-design.md)
 - [Implementation plan](docs/superpowers/plans/2026-10-28-dapr-sandbox-building-block.md)
-- Drafts for review, not posted: [proposal](proposal/20261028-BRCS-sandbox-building-block.md), [dapr/dapr issue](proposal/issue.md), [PR description](proposal/pr.md), [microsandbox issue](proposal/microsandbox-issue.md)
+- Drafts for review, not posted: [proposal](proposal/20261029-BRCS-sandbox-building-block.md), [dapr/dapr issue](proposal/issue.md), [PR description](proposal/pr.md), [microsandbox issue](proposal/microsandbox-issue.md)
 - [Known gaps](docs/poc-known-gaps.md): what the PoC's reviews found and did not fix
 
 ## What is where

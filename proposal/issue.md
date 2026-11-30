@@ -70,5 +70,5 @@ Routing and activation took under 1 ms of the 7.18 ms median.
 ## Links
 
 - **Proposal:** a dapr/proposals PR (not yet opened). Local draft:
-  `proposal/20261028-BRCS-sandbox-building-block.md`.
+  `proposal/20261029-BRCS-sandbox-building-block.md`.
 - **Related:** dapr/dapr#9128 (multi-cluster). Cross-cluster sandboxes are future work.

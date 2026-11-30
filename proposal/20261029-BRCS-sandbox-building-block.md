@@ -1,11 +1,15 @@
 # Sandbox building block: isolated microVMs addressed as Dapr actors
 
 * Author(s): Xavier Geerinck
-* State: Draft, for review (not submitted)
+* State: Draft
+* Discussion: [dapr/proposals#110](https://github.com/dapr/proposals/issues/110)
+* Proof of concept: [XavierGeerinck/poc-dapr-sandbox](https://github.com/XavierGeerinck/poc-dapr-sandbox) (driver, benchmark, deploy scripts, raw results) and the Dapr branch [feat/sandbox-building-block](https://github.com/XavierGeerinck/dapr/tree/feat/sandbox-building-block)
 * Updated: 2026-10-29
 * Flags: B (building block), R (runtime), C (components), S (SDKs)
 
 ## Overview
+
+> Paths such as `results/…`, `bench/`, `deploy/` and `proposal/dapr-poc-patches/` refer to the [proof-of-concept repository](https://github.com/XavierGeerinck/poc-dapr-sandbox). Result summaries and charts are also in [`resources/20261029-BRCS-sandbox-building-block/`](resources/20261029-BRCS-sandbox-building-block/).
 
 This proposal adds an alpha **Sandbox** building block to Dapr. A sandbox is an isolated
 environment, here a microVM, in which an app runs commands it does not trust.
@@ -87,11 +91,10 @@ None filed. This proposal builds on two things that exist:
 - **dapr/dapr#9128 (multi-cluster).** A Dapr maintainer confirmed there that multi-cluster
   would need a shared scheduler, a flat network and a shared trust domain. Cross-cluster
   sandboxes are therefore future work here.
-- **A dapr/dapr issue introducing this proposal.** Drafted in [`issue.md`](issue.md); not
-  filed yet.
+- **[dapr/proposals#110](https://github.com/dapr/proposals/issues/110)**, the discussion issue for this proposal.
 - **An upstream issue for microsandbox** about a guest-kernel exec delay that the PoC found and
   worked around (see [Findings](#what-the-measurements-showed)). Drafted in
-  [`microsandbox-issue.md`](microsandbox-issue.md); not filed yet.
+  [`proposal/microsandbox-issue.md`](https://github.com/XavierGeerinck/poc-dapr-sandbox/blob/main/proposal/microsandbox-issue.md); not filed yet.
 
 ## Expectations and alternatives
 
@@ -413,7 +416,7 @@ Dapr halts actors whenever placement changes for them:
   as usual.
 - One edge case remains at-least-once: a remote host that ran the command but whose
   connection drops before the response arrives. See
-  [`docs/poc-known-gaps.md`](../docs/poc-known-gaps.md).
+  [`docs/poc-known-gaps.md`](https://github.com/XavierGeerinck/poc-dapr-sandbox/blob/main/docs/poc-known-gaps.md).
 
 #### Full hosts
 
@@ -441,7 +444,7 @@ Dapr halts actors whenever placement changes for them:
 #### Upstream changes in the PoC branch
 
 **The branch.** `dapr/dapr` at `v1.19.0`, branch `feat/sandbox-building-block`, 27 patches in
-[`dapr-poc-patches/`](dapr-poc-patches/). Patches 1–15 are the PoC as measured; patches 16–27
+[`proposal/dapr-poc-patches/`](https://github.com/XavierGeerinck/poc-dapr-sandbox/tree/main/proposal/dapr-poc-patches), also pushed as the branch [feat/sandbox-building-block](https://github.com/XavierGeerinck/dapr/tree/feat/sandbox-building-block). Patches 1–15 are the PoC as measured; patches 16–27
 are the fix wave after the final review (see [Acceptance Criteria](#acceptance-criteria) for
 what that means for the results).
 
@@ -556,7 +559,7 @@ and b0ce41dac).**
   - Neither case was exercised live.
 - **Network.** Pool VMs have no network access, and there is no egress policy beyond that.
 - **Smaller gaps** found in the PoC's reviews and not fixed are listed in
-  [`docs/poc-known-gaps.md`](../docs/poc-known-gaps.md).
+  [`docs/poc-known-gaps.md`](https://github.com/XavierGeerinck/poc-dapr-sandbox/blob/main/docs/poc-known-gaps.md).
 
 ### Feature lifecycle outline
 
@@ -744,6 +747,12 @@ Total and exec time, p50 / p99, in ms (from `results/kind-linux/notes.md`).
   218.2–222.1 ms in live previews (`results/kind/notes.md`; not gate results). The rest is the
   first exec after a restore under nested KVM.
 
+**Result files.** Each set's report, as the benchmark wrote it, is in [`resources/20261029-BRCS-sandbox-building-block/`](resources/20261029-BRCS-sandbox-building-block/): [bare metal](resources/20261029-BRCS-sandbox-building-block/kind-linux-summary.md), [Mac + favordynmods](resources/20261029-BRCS-sandbox-building-block/mac-favordynmods-summary.md), [nested kind](resources/20261029-BRCS-sandbox-building-block/kind-nested-summary.md), [Mac](resources/20261029-BRCS-sandbox-building-block/mac-summary.md). Raw CSVs and notes are in the [PoC repository](https://github.com/XavierGeerinck/poc-dapr-sandbox/tree/main/results).
+
+Rate sweep on bare-metal kind (path (a), per host pod, 2 pods):
+
+![Rate sweep, kind on bare metal](resources/20261029-BRCS-sandbox-building-block/kind-linux-rate-sweep.svg)
+
 #### What the measurements showed
 
 **1. A guest-kernel exec delay, and the fix** (`results/idle-cliff/notes.md`)
@@ -768,7 +777,7 @@ Total and exec time, p50 / p99, in ms (from `results/kind-linux/notes.md`).
 - Every component in the PoC carries this `setup`.
 
 *Upstream.* The proper fix is for agentd to mount cgroup2 with `favordynmods`. A draft issue
-for microsandbox is in [`microsandbox-issue.md`](microsandbox-issue.md).
+for microsandbox is in [`proposal/microsandbox-issue.md`](https://github.com/XavierGeerinck/poc-dapr-sandbox/blob/main/proposal/microsandbox-issue.md).
 
 **2. Side effect: a non-empty `setup` gives the template a network device**
 - **Why.** The template VM keeps its network while `setup` runs, and a full restore cannot drop
@@ -824,7 +833,7 @@ for microsandbox is in [`microsandbox-issue.md`](microsandbox-issue.md).
 - [x] Built-in `sandbox.process` reference driver (PoC).
 - [x] Cross-app access to hosted sandbox actor types under mTLS (PoC, patches 14, 15 and 27; needs security review).
 - [x] Unit tests (`pkg/actors/targets/sandbox`, `pkg/api/{grpc,http,universal}`, `pkg/components/sandbox/...`, `pkg/runtime/sandboxhost`, `pkg/runtime/processor/sandbox`) and integration tests (`tests/integration/suite/daprd/sandbox`, including `crossappmtls` with Sentry) (PoC).
-- [ ] The smaller gaps from the PoC's reviews, listed in [`docs/poc-known-gaps.md`](../docs/poc-known-gaps.md), including sign-offs and a history cleanup before a dapr/dapr PR.
+- [ ] The smaller gaps from the PoC's reviews, listed in [`docs/poc-known-gaps.md`](https://github.com/XavierGeerinck/poc-dapr-sandbox/blob/main/docs/poc-known-gaps.md), including sign-offs and a history cleanup before a dapr/dapr PR.
 - [ ] Per-sandbox owner binding, or access control for sandbox actor calls.
 - [ ] Report an oversized response as an output error, not 429.
 - [ ] Optional preview feature flag.
