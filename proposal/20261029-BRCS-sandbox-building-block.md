@@ -54,7 +54,8 @@ engine in a sandbox is phase 2.
 [Acceptance Criteria](#acceptance-criteria)). A later phase never holds up an earlier one. The
 proposal gives the order and the gates, not dates.
 - **Phase 0: move the PoC.** Move the PoC into `dapr-sandbox` and keep it working. *Measured* for
-  the exec paths, *built, not measured* for the rest.
+  the exec paths, *built, not measured* for the rest. Phase 0 also fixes the
+  [bug where instance IDs can repeat](#known-limitations) (*designed*).
 - **Phase 1: GitHub runner.** *Designed.* A leased disposable sandbox that outlives its actor,
   background jobs, outbound network under rules, and monitoring.
 - **Phase 2: Dagger engine.** *Designed* in outline, with open questions. The persistent
@@ -195,7 +196,8 @@ Each phase has its own gate, and its work carries the status labels defined in t
   - **The driver contract.** It does not depend on a VMM, so other drivers can implement it.
   - **The move.** The PoC would go into `dapr-sandbox`, once a repository exists. It must build
     and pass its tests there, the benchmark must still pass the existing gate, and the security
-    review of the ACL change must be finished.
+    review of the ACL change must be finished. Phase 0 also fixes the
+    [bug where instance IDs can repeat](#known-limitations) (*designed*).
 - **Phase 1: GitHub runner** (*designed*).
   - **Leases.** A disposable VM that outlives its actor for a limited time, with a record,
     fencing and forwarding to the VM's host.
@@ -312,8 +314,9 @@ Each phase has its own gate, and its work carries the status labels defined in t
 - **Privileges.** On Kubernetes, the host deployment's driver container runs privileged until a
   KVM device plugin exists (see [Operational requirements](#operational-requirements)).
 - **State-store calls on the leased path** (*designed*). A leased sandbox would have a record in
-  the host app's actor state store, which must support ETags. Creating, renewing and taking over
-  a sandbox would each write it. A component that enables leases would make every sandbox on it
+  the host app's actor state store, which must meet the state-store requirements in
+  [Phase 1: leases and ownership](#phase-1-leases-and-ownership). Creating, renewing and taking
+  over a sandbox would each write it. A component that enables leases would make every sandbox on it
   leased, so use a separate component when the lowest latency matters. A component without
   leases would make no state-store call per sandbox.
 - **Host forwarding** (*designed*). When a VM lives beside one daprd and its actor moves, the
@@ -766,7 +769,7 @@ keeps running between calls. There are four operations. Their routes are propose
 | Start | `PUT /jobs/{jobId}` | Takes a `jobId` chosen by the caller and a command spec. Returns at once. It never creates a sandbox or changes its lease. The same `jobId` and spec return the same job. A different spec, or a second `jobId`, is a conflict (proposed error: 409 `ERR_SANDBOX_JOB_CONFLICT`). |
 | Get | `GET /jobs/{jobId}` | Returns running, exited (with its exit code) or cancelled. |
 | Read output | `GET /jobs/{jobId}/output` | Takes a byte offset, and returns a bounded chunk and the next offset. The provider keeps a bounded buffer, and the response says if older output was dropped. |
-| Cancel | `POST /jobs/{jobId}/cancel` | Kills the process tree. Idempotent. For an unknown `jobId`, it blocks that ID, so a delayed Start can't run it. |
+| Cancel | `POST /jobs/{jobId}/cancel` | Kills the process tree. Idempotent. An unknown `jobId` uses up the VM's one job ID and then reads as cancelled, so a delayed Start can't run it. If another ID is in use, cancelling an unknown one is a conflict and stores nothing. |
 
 **Limits**
 - **Only while the sandbox is leased.** In phase 1, a component that needs `jobs` therefore needs
@@ -775,11 +778,12 @@ keeps running between calls. There are four operations. Their routes are propose
   ends.
 - **`Exec` still works** while the job runs.
 
-**Calls that don't wait for the actor's turn.** Lease renewal, Get, Read output and Cancel don't
-wait for the turn, so a long `Exec` can't block them. Instead, they are protected by the
-provider's checks (see **Fencing** in
-[Phase 1: leases and ownership](#phase-1-leases-and-ownership)) and the record's
-compare-and-swap. The provider applies each of these calls atomically.
+**Calls that don't wait for the actor's turn.** Lease renewal, Get, Read output, Cancel and
+delete don't wait for the turn, so a long `Exec` can't block them.
+- They are protected by the provider's checks (see **Fencing** in
+  [Phase 1: leases and ownership](#phase-1-leases-and-ownership)) and the record's
+  compare-and-swap. The provider applies each renewal and job call atomically.
+- As in the PoC, a delete ends a running `Exec`, and its caller gets 410.
 
 **The activation token is required.** Every job, lease, session and `Exec` call to a leased
 sandbox must carry its activation token, and so must its delete. The token travels in
@@ -791,8 +795,9 @@ proposed as a new field in the other calls.
    before it starts the job.
 2. Once the VM is gone, a retry with the old token can't start the job in another VM, because any
    new sandbox has a different token. It gets 410 `ERR_SANDBOX_LOST` once the record is
-   `releasing`, `released` or `lost`, or has been removed. Until then, the sandbox may be reported
-   as *unreachable*. In all these cases, the retry creates nothing.
+   `releasing`, `released` or `lost`, or has been removed. Until then, it gets the
+   *unreachable* error (see **Unreachable is not lost** below). In all these cases, the retry
+   creates nothing.
 
 Neither rule is enough alone. The first ends with the VM, and the second can't tell two starts
 in the same VM apart.
@@ -864,6 +869,10 @@ The record never holds job specs, output or credentials.
 - **After an unclear write** (for example, a timeout), the owner reads the record again with a
   strong read. It continues only if the record has its owner ID and the state it meant to write.
   For a renewal, the record must also have the new expiry.
+- **If the owner can't confirm the result,** it stops accepting calls for that sandbox and
+  deactivates without releasing the VM. The one exception is a VM from a failed create, which it
+  releases. The next activation marks an `acquiring` record `lost`. If the record is `active` or
+  `releasing`, it takes over with a new owner ID and generation.
 - **State stores.** A store can be used with leases only if it supports transactions, ETags,
   create-if-absent writes and strongly consistent reads, and if a confirmed write survives
   failover. Each supported store and its configuration is tested.
@@ -880,14 +889,23 @@ The record never holds job specs, output or credentials.
 | `active` | Delete | `releasing`, written before `Release` is called |
 | `releasing` | The provider confirms that the VM is gone | `released` |
 | `releasing` | A new owner finds the record | Stays `releasing`. The new owner raises the generation, claims, and finishes the release |
-| `active` or `releasing` | The VM is confirmed gone without a delete finishing, or the recorded expiry plus the margin has passed | `lost` |
+| `releasing` | The recorded expiry plus the margin has passed | `lost` |
+| `active` | The VM is confirmed gone, or the recorded expiry plus the margin has passed | `lost` |
+
+Two parts of this table depend on an *open question* (see **Open questions** below):
+- **Confirming that a VM is gone.** "Not found" is never proof. Until this is settled,
+  `released` can't be reached with today's contract. A new owner also may not be able to claim
+  or finish a release if the instance has already been removed.
+- **Sandboxes without an active actor.** The design doesn't yet say what makes these changes when
+  no actor is active.
 
 - **If an update to `lost` can't be written,** the record stays as it is, and the next owner
   handles it.
 - **`acquiring` never becomes `active` under a different owner.**
 - **Delete** with the right token is idempotent. It resumes in `releasing` and succeeds in
-  `released`. It is never reported as done before the provider confirms that the VM is gone. In
-  `lost`, it gets 410, which says whether the VM is confirmed gone.
+  `released`. It is never reported as done before the provider confirms that the VM is gone,
+  which depends on the first open question above. In `lost`, it gets 410, which says whether the
+  VM is confirmed gone.
 - **All other calls** in `releasing`, `released` or `lost` get 410 `ERR_SANDBOX_LOST`.
 - **`lost` means that Dapr can no longer use the sandbox.** It doesn't prove that the VM has
   stopped, and it never permits a replacement. The API says whether the stop was confirmed.
@@ -916,10 +934,10 @@ leases when the lowest latency matters.
   creates a sandbox with a new ID, because retrying the same ID gets 410.
 - **No replacement under the same ID.** Phase 1 never creates a replacement VM under the same ID,
   and the recorded expiry never permits one.
-- **How long records are kept.** Deleted sandboxes end as `released`. Expired and lost ones end
-  as `lost`. Their records are kept for a configurable time, which is at least the maximum
-  lifetime in the record. It counts from when the record enters its final state (`released` or
-  `lost`).
+- **How long records are kept.** A record in a final state (`released` or `lost`) is kept for a
+  configurable time, which is at least the maximum lifetime in the record. The time counts from
+  when the record enters that state. What removes the record when no actor is active is an *open
+  question*.
 - **After a record is removed,** its ID could be created again, as a new sandbox with a new token.
   Even a delayed *create* could do this, so callers should never reuse IDs. The old token still
   gets 410.
@@ -999,14 +1017,16 @@ sequenceDiagram
   2. the record is updated;
   3. only then does the caller get a success.
 - **Renewals only move a deadline later.** A failed or late renewal can't shorten the deadline or
-  extend it past the sandbox's maximum lifetime.
+  extend it past the sandbox's maximum lifetime. If the record update conflicts, the owner reads
+  the record again. It retries only if the record still has its owner ID and is `active`, and it
+  only ever moves the recorded expiry later.
 - **The provider enforces the deadline** on its own clock, even when daprd is down. It may kill
   the VM late, by a documented margin, but never early. A stopped driver is the exception, below.
 - **Safety never depends on comparing clocks.** The recorded expiry is used only for reporting
   and cleanup. It never permits a replacement, so delayed messages and clock skew can't cause
   one.
 - **When the deadline passes,** the provider kills the VM and any running job, within the margin.
-  The record becomes `lost` as in the state table, and calls with the old token then get 410.
+  The record changes as in the state table. Once it is `lost`, calls with the old token get 410.
 - **If a renewal is confirmed but not recorded,** the VM can outlive the recorded expiry plus the
   margin. The sandbox may already be `lost` by then, but that never permits a replacement.
 - **A stopped driver can't enforce a deadline.** The PoC starts VMs detached, so they may outlive
@@ -1036,15 +1056,16 @@ sequenceDiagram
 | daprd restarts while the driver and its VMs keep running | Must survive. Calls that need this host fail until it returns |
 | Planned removal of the VM's host | The host takes no new sandboxes and waits up to a drain limit. Jobs that outlast the limit fail. How the shutdowns are coordinated is an *open question* |
 | The driver stops or restarts | Can't be used again. It becomes `lost` as in the state table. VMs must end with the driver or at their deadline. The PoC driver deletes leftover VMs when it starts |
-| The VM's host crashes | Can't be used again, and the job isn't retried. It becomes `lost` when the VM is confirmed gone, or when the recorded expiry plus the margin has passed |
+| The VM's host crashes | Can't be used again, and the job isn't retried. It becomes `lost` as in the state table |
 | The state store is down | The VM runs until its deadline, but creates, deletes, renewals and takeovers fail |
 
 In each row where the sandbox survives, it still ends if it's deleted or its deadline passes.
 
-**Unreachable is not lost.** A network partition doesn't prove that a host crashed. Unless the VM
-is confirmed gone, the owner reports the sandbox as *unreachable*, not `lost`, until the recorded
-expiry plus the margin has passed. *Unreachable* is something the owner reports. It isn't one of
-the record's states.
+**Unreachable is not lost.** A network partition doesn't prove that a host crashed, and neither
+does "not found" from a driver. So while the record is `active`, a call that can't use the VM
+gets the proposed *unreachable* error, not 410. A delete that can't finish in `releasing` gets it
+too. The error says whether the stop is confirmed.
+*Unreachable* is something the owner reports. It isn't one of the record's states.
 
 **Open questions** for phase 1 (each an *open question*):
 - **How VMs end on time when the driver stops:** with the driver, or through a separate watchdog.
@@ -1056,8 +1077,12 @@ the record's states.
   earlier, or cancel it?
 - **A key for safe `Exec` retries.** Should `Exec` get an idempotency key (see
   [Phase 1: jobs](#phase-1-jobs))?
-- **Confirming a release.** `Release` returns before the VM is gone, so its reply can't confirm
-  that. The same goes for a "not found" error. How does the provider confirm it?
+- **Confirming that a VM is gone.** `Release` returns before that, so its reply isn't proof. How
+  does the provider prove it, including after a lost reply, a driver restart or its own removal
+  of the instance?
+- **Sandboxes without an active actor.** What marks their records `lost` and later removes them?
+  It could be a reminder or a fenced cleanup job. How are failed creates limited, since each one
+  leaves a record?
 - **Removing a component.** Who serves renewals, job reads, deletes and forwarding for its
   existing leases?
 - **Draining a host.** How are daprd's shutdown and the driver's coordinated? The PoC driver tries
@@ -1087,7 +1112,8 @@ the record's states.
 - **Instance IDs.** A provider must never reuse one. For example, its names could include a random
   ID for each driver start. The rule covers all sandboxes, leased or not, and has its own
   contract test. The PoC's microVM driver breaks it (see
-  [Known limitations](#known-limitations)).
+  [Known limitations](#known-limitations)). Phase 0 must check every provider against it,
+  including `sandbox.process`, which hasn't been checked across restarts.
 - **Compatibility.** Alpha allows breaking changes, but the message and RPC changes are additive.
   The stricter `Init` and `Reconcile` rules apply only to providers that support leases or
   persistence. Other providers keep working unchanged, unless they reuse instance IDs, which they
@@ -1129,8 +1155,8 @@ the record's states.
     because the driver is down or doesn't know the ID. A later call or idle cleanup by
     that actor could then reach B's VM. `expectedActivation` wouldn't catch this, because A's
     token still matches its actor.
-  - **Planned fix** (*designed*): never reuse an instance ID (see
-    [Proposed driver contract changes](#proposed-driver-contract-changes)).
+  - **Planned fix** (*designed*, phase 0): never reuse an instance ID, and check every provider
+    (see [Proposed driver contract changes](#proposed-driver-contract-changes)).
 - **Sandboxes are lost on placement changes, and a command running during the change is cut
   short** (see [Lost sandboxes](#lost-sandboxes)). Saving and restoring state that must survive
   is planned for phase 3, suspend and resume.
