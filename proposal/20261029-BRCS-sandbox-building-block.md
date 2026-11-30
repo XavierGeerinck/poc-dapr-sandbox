@@ -1244,6 +1244,10 @@ process, not a particular GitHub job. Three things are an *open question* for th
   prevents a Dapr job from running twice when Start is retried with the same activation token.
   It can't prevent duplicates for a new sandbox or for `Exec` (see **What "never runs twice"
   covers** in [Phase 1: jobs](#phase-1-jobs)).
+- **If no runner took the GitHub job** that triggered the runner, that GitHub job may still be
+  queued. May the controller start a new runner for it in a new sandbox, and what must it confirm
+  first? This is an *open question*. It is separate from the rule above, which still applies: the
+  controller never automatically reruns the workflow or the lost Dapr job.
 
 **Deleting the sandbox.** A delete isn't reported as done until the provider confirms that the VM
 is gone. How a provider proves that is an *open question* (see **Open questions** in
@@ -1304,41 +1308,55 @@ describes the plan.
   [dapr/dashboard](https://github.com/dapr/dashboard), is archived.
 
 **What phase 1 adds**
-- **States.** Each sandbox that is counted has one state: *starting*, *running*, *leased*,
-  *unreachable* or *releasing*. These are monitoring states, not the states stored in the
-  [record](#phase-1-leases-and-ownership).
+- **States.** There are five monitoring states: *starting*, *running*, *leased*, *unreachable* and
+  *releasing*. They aren't the states stored in the [record](#phase-1-leases-and-ownership).
+  - **What is counted.** A leased sandbox is counted once, in one state, even if its actor has
+    moved. An unleased sandbox is counted once for each activation of its actor, and each
+    activation has one state. So the same unleased ID can appear more than once. For example, its
+    old activation can be *releasing* while a new one is *running*, even on another host.
+  - ***Unreachable*** is only for leased sandboxes. It means that the sandbox's current owner can't
+    use its VM, and that the sandbox isn't `releasing`, `released` or `lost`. The VM's host being
+    down is only one possible cause.
   - ***Releasing* comes before *unreachable*.** A releasing sandbox that can't be reached still
-    counts as *releasing*.
-  - **In-memory tracking.** Starting, running, releasing and unleased states come from new
-    in-memory tracking on the daprd that hosts them.
+    counts as *releasing*, even if a delete call gets the *unreachable* error.
+  - **Unleased sandboxes are never *unreachable*.** If the host of one doesn't answer, the result
+    says so, and the sandbox may be missing from it.
+  - **Where unleased states come from.** They come from new in-memory tracking on the daprd that
+    hosts the sandbox. This tracking is lost when that daprd restarts. Where the states of leased
+    sandboxes come from is an *open question*, below.
   - **Releasing without a lease.** An unleased sandbox counts as *releasing* from when its actor
     is removed until the `Release` call returns. That doesn't prove that the VM is gone.
-  - **Released and lost.** A `released` sandbox isn't live, so it isn't counted. Recently lost
-    sandboxes are counted separately, and `lost` doesn't mean that the VM has stopped.
+  - **Released and lost.** A `released` sandbox isn't counted in any of these states. Recently
+    lost sandboxes are counted separately, and `lost` doesn't mean that the VM has stopped. These
+    counts may be late or incomplete. For example, what marks a record `lost` when no actor is
+    active is an *open question* (see **Sandboxes without an active actor** under
+    **Open questions** in [Phase 1: leases and ownership](#phase-1-leases-and-ownership)).
 - **Metrics,** per host and component. Sandbox IDs are never metric labels, because there can be
   too many of them.
-  - **State counts** use the VM's host. For *starting*, that is the intended host. So a sandbox
-    whose actor has moved is counted once.
+  - **State counts** use the VM's host. For *starting*, that is the intended host. So a leased
+    sandbox whose actor has moved is counted once, under its VM's host.
   - **All other metrics** use the host that records them:
     - lost sandboxes;
-    - warm, live and filling VMs, and capacity;
+    - warm and filling VMs, and capacity;
+    - live VMs (how they are defined and where the figure comes from is an *open question*);
     - the acquire path and latency, and `Exec` latency;
     - Dapr jobs by result;
     - lease renewals and expiries;
     - owner takeovers (when a new activation of the actor takes over a leased sandbox).
 - **Counts from the provider.** The optional stats RPC (see
-  [Proposed driver contract changes](#proposed-driver-contract-changes)) supplies the warm,
-  filling and capacity figures. Without it, they show as unknown, never as zero.
-- **A paginated list** (proposed API). Each entry has the sandbox's ID, component, state, age
-  and lease time left. It also has two hosts (proposed fields): the VM's host and the actor's
-  host. Either can be unknown. The list never includes commands, output, activation tokens or
-  secrets.
+  [Proposed driver contract changes](#proposed-driver-contract-changes)) supplies only the
+  warm, filling and capacity figures. Without it, they show as unknown, never as zero.
+- **A paginated list** (proposed API). A leased sandbox has at most one entry, and an
+  unleased sandbox has at most one per activation. Each entry has the sandbox's ID, component,
+  state, age and lease time left. It also has two hosts (proposed fields): the VM's host and the
+  actor's host. Either can be unknown. The list never includes commands, output, activation
+  tokens or secrets.
   - **Where the data comes from.** Unleased sandboxes come from the in-memory tracking, with no
     state-store calls. Leased ones are reconciled with the records that can be found (see the
     open questions below).
   - **What may be missing or out of date.** The result says when it was collected, which hosts
-    didn't answer and which parts may be incomplete. A host that didn't
-    answer is never shown as having no sandboxes.
+    didn't answer and which parts may be incomplete. A host that didn't answer is never shown as
+    having no sandboxes.
   - **Lost sandboxes.** If the list shows them, their entries say whether the stop was confirmed.
     When no actor is active, how a record becomes `lost` and is later removed is an
     *open question* (see **Open questions** in
@@ -1357,8 +1375,16 @@ describes the plan.
   [Phase 1: leases and ownership](#phase-1-leases-and-ownership)).
 - **Actors on another host.** How does the VM's host learn the state of a sandbox whose actor is
   elsewhere?
+- **Sources for leased sandboxes.** Which daprd reports each state of a leased sandbox, and from
+  which source (memory, the record or the provider)? This includes after a daprd restart.
+- **When the VM's host is down or unknown.** Who reports *unreachable* sandboxes and last-known
+  values, and which host label do they use?
+- **Several entries for one unleased ID.** How does the list tell them apart without exposing
+  activation tokens?
+- **Live VMs.** How is the live-VM metric defined, and where does it come from?
 
-Until these are settled, the list and the state counts may be incomplete.
+The list, the state counts and the counts of lost sandboxes may be incomplete. Answering these
+questions won't make a result complete when hosts don't answer.
 
 ![Illustrative overview of 24 sandboxes by state on three hosts. One actor has moved from sandbox-pool-0 to sandbox-pool-1 while its VM keeps running on sandbox-pool-0. sandbox-pool-2 is not responding.](resources/20261029-BRCS-sandbox-building-block/sandbox-overview.svg)
 
@@ -1366,17 +1392,22 @@ Until these are settled, the list and the state counts may be incomplete.
 
 How to read it:
 - **The actor that moved.** The marked sandbox's VM runs on `sandbox-pool-0`, but its actor has
-  moved to `sandbox-pool-1`. The VM stays where it is because the sandbox is leased. The sandbox
-  is counted once, under `sandbox-pool-0`, because state counts use the VM's host. How that host
-  learns the sandbox's state is one of the open questions above.
+  moved to `sandbox-pool-1`. The VM stays where it is because the sandbox is leased. This leased
+  sandbox is counted once, under `sandbox-pool-0`, because state counts use the VM's host. How that
+  host learns the sandbox's state, and which daprd reports it, are open questions above.
 - **Leased and running don't overlap.** *Leased* means running with an active lease, and *running*
-  means running without one. In this example, the five states add up to 24, and the sandbox that
+  means running without one. A leased sandbox that is *unreachable* or *releasing* counts only in
+  that state, not as *leased*. In this example, the five states add up to 24, and the sandbox that
   was lost in the last hour isn't one of them. Real totals may be incomplete, because of the open
   questions above and any hosts that didn't answer.
+- **The number on each card** is the number of sandboxes in the five states, by VM host. It isn't
+  the driver's count of live VMs or the live-VM metric. `sandbox-pool-2` shows only a last-known
+  value.
 - **A host that doesn't answer isn't shown as empty.** `sandbox-pool-2` shows "No response" and
-  its last known count, 1 live. That sandbox is still part of the example's total:
+  its last known count, 1 sandbox. That sandbox is still part of the example's total:
   11 + 12 + 1 = 24. The last known count may be out of date, and doesn't show that the VM is
-  still running or has stopped.
+  still running or has stopped. This view of the host depends on the open question above about
+  who reports *unreachable* sandboxes and last-known values, and under which host label.
 - **Capacity counts sandboxes only.** Warm VMs aren't part of it.
 
 #### Phases 2 and 3: outline
