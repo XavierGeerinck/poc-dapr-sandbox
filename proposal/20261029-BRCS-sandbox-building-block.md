@@ -783,7 +783,7 @@ delete don't wait for the turn, so a long `Exec` can't block them.
 - They are protected by the provider's checks (see **Fencing** in
   [Phase 1: leases and ownership](#phase-1-leases-and-ownership)) and the record's
   compare-and-swap. The provider applies each renewal and job call atomically.
-- As in the PoC, a delete ends a running `Exec`, and its caller gets 410.
+- As in the PoC, a delete ends an `Exec` that the same owner is running, and its caller gets 410.
 
 **The activation token is required.** Every job, lease, session and `Exec` call to a leased
 sandbox must carry its activation token, and so must its delete. The token travels in
@@ -793,14 +793,21 @@ proposed as a new field in the other calls.
 **Safe retries.** Two rules work together to stop a retried Start from running a job twice:
 1. While the VM is alive, the provider recognises a repeated `jobId`. It records the `jobId`
    before it starts the job.
-2. Once the VM is gone, a retry with the old token can't start the job in another VM, because any
-   new sandbox has a different token. It gets 410 `ERR_SANDBOX_LOST` once the record is
-   `releasing`, `released` or `lost`, or has been removed. Until then, it gets the
-   *unreachable* error (see **Unreachable is not lost** below). In all these cases, the retry
-   creates nothing.
+2. A retry with the old token never reaches another VM, because any new sandbox has a different
+   token.
 
 Neither rule is enough alone. The first ends with the VM, and the second can't tell two starts
 in the same VM apart.
+
+**What a retry can return when the VM can't be used**
+- **410 `ERR_SANDBOX_LOST`,** from an owner that has seen that the record is `releasing`,
+  `released` or `lost`, or has been removed. That owner starts nothing and creates no sandbox.
+- **The *unreachable* error,** while the record is `active` (see **Unreachable is not lost**
+  below). No sandbox is created, but the job may have started if only the reply was lost.
+
+Neither answer proves that the job has stopped, or that it won't still start. An old owner may
+still be able to use the VM (see **What `lost` means** below). Anything that tells callers that a
+job failed must allow for this.
 
 **What "never runs twice" covers.** It covers only retries of Start with the same activation
 token. Dapr can't stop a caller from creating a new sandbox and starting the job there.
@@ -822,9 +829,9 @@ describes the plan. Some parts are an *open question*. They are listed under **O
 below.
 
 The aim is for a leased VM to keep running when its actor moves. Once a new owner's claim is
-confirmed, the provider rejects late calls from older owners. An **owner** is one activation of
-the sandbox's actor, on one daprd. During a move or a network partition, an old owner may not
-know that it has been replaced.
+confirmed, the provider rejects late calls from older owners. Until then, it may still accept
+them. An **owner** is one activation of the sandbox's actor, on one daprd. During a move or a
+network partition, an old owner may not know that it has been replaced.
 
 **Four values, which are not interchangeable**
 - **Activation token:** identifies the VM. It stays the same when the actor moves but the VM
@@ -850,6 +857,12 @@ know that it has been replaced.
   - **When it checks.** Checking these values and accepting the call is one atomic step, ordered
     against `Claim`. A call accepted before a `Claim` may still be running after it, so a
     confirmed claim doesn't prove that the old owner's commands have stopped.
+  - **What a replaced owner does.** When an owner learns that it was replaced (for example, from
+    a write conflict or a rejected call), it stops accepting calls and deactivates without
+    releasing the VM. The only exception is a VM from a failed create, below. A conflict with
+    its own update isn't a replacement. This narrows the gap before a confirmed claim, but can't
+    close it. Reading the record before each call couldn't either, because the record can change
+    after the read.
 
 **The record.** Only leased and persistent sandboxes have one. It is in the host app's actor state
 store. A component that enables neither leases nor persistence makes no state-store calls per
@@ -859,7 +872,10 @@ sandbox. The record holds:
 - the instance ID and the **host locator**, which says where to reach the VM's host;
 - the lease expiry;
 - the sandbox's own maximum lifetime, as a duration, set when the record is created;
-- a state: `acquiring`, `active`, `releasing`, `released` or `lost`.
+- a state: `acquiring`, `active`, `releasing`, `released` or `lost`;
+- whether the VM's stop was confirmed. This is written with the final state (`released` or
+  `lost`), and is "not confirmed" unless the provider confirmed the stop. A later confirmation
+  may change it only to "confirmed", with a compare-and-swap.
 
 The record never holds job specs, output or credentials.
 
@@ -885,7 +901,7 @@ The record never holds job specs, output or credentials.
 |---|---|---|
 | none | Explicit create (create-if-absent) | `acquiring` |
 | `acquiring` | `Acquire` succeeded and its result is saved | `active` |
-| `acquiring` | `Acquire` failed or its outcome is unknown, its result can't be saved, or a new owner finds the record | `lost`. An owner that holds a VM releases it. Any other leftover VM ends at its deadline |
+| `acquiring` | `Acquire` failed or its outcome is unknown, its result can't be saved, or a new owner finds the record | `lost`, but only if that update is saved. An owner that holds a VM releases it. Any other leftover VM ends at its deadline |
 | `active` | Delete | `releasing`, written before `Release` is called |
 | `releasing` | The provider confirms that the VM is gone | `released` |
 | `releasing` | A new owner finds the record | Stays `releasing`. The new owner raises the generation, claims, and finishes the release |
@@ -899,16 +915,29 @@ Two parts of this table depend on an *open question* (see **Open questions** bel
 - **Sandboxes without an active actor.** The design doesn't yet say what makes these changes when
   no actor is active.
 
-- **If an update to `lost` can't be written,** the record stays as it is, and the next owner
+**Rules for these states**
+- **If an update to `lost` can't be saved,** the record stays as it is, and the next owner
   handles it.
 - **`acquiring` never becomes `active` under a different owner.**
 - **Delete** with the right token is idempotent. It resumes in `releasing` and succeeds in
   `released`. It is never reported as done before the provider confirms that the VM is gone,
-  which depends on the first open question above. In `lost`, it gets 410, which says whether the
-  VM is confirmed gone.
+  which depends on the first open question above. In `lost`, it gets 410.
 - **All other calls** in `releasing`, `released` or `lost` get 410 `ERR_SANDBOX_LOST`.
-- **`lost` means that Dapr can no longer use the sandbox.** It doesn't prove that the VM has
-  stopped, and it never permits a replacement. The API says whether the stop was confirmed.
+- **These answers come only from an owner that has seen the state.** An old owner may not have,
+  as explained next.
+- **Whether the stop was confirmed.** For a sandbox in `lost`, the API returns this from the
+  record, including in the 410 to a delete.
+
+**What `lost` means.** Owners that have seen `lost` no longer use the sandbox. It doesn't prove
+that the VM has stopped, or that every old owner was fenced.
+- **The gap.** Suppose that a new owner's `Claim` never reaches the provider, and the new owner
+  later marks the record `lost`. The provider still accepts the old owner. If the old owner
+  hasn't learned that it was replaced, it may still use a live VM. It may even start the sandbox's
+  job for the first time, after another owner reported `lost`. This stays possible until the
+  provider confirms a newer claim, or the VM ends.
+- **What always holds.** A retry with the same token never runs the job twice, and never reaches
+  another VM.
+- **A stronger rule** is an *open question*, below.
 
 **Creating a leased sandbox**
 
@@ -928,19 +957,25 @@ leases when the lowest latency matters.
 
 **When create doesn't go to plan**
 - **Retried create.** While the sandbox is `active`, the same creator gets the existing sandbox
-  and its token back. No other app does.
-- **Failed create.** The record becomes `lost`, as in the table, even when the host was only full.
-  A new owner never calls `Acquire` again for a record it finds in `acquiring`. The caller then
-  creates a sandbox with a new ID, because retrying the same ID gets 410.
-- **No replacement under the same ID.** Phase 1 never creates a replacement VM under the same ID,
-  and the recorded expiry never permits one.
+  and its token back, but only from an owner that finished the create itself or has a confirmed
+  claim. Otherwise, it gets *unreachable*. No other app gets the sandbox or its token.
+- **Failed create.** The record becomes `lost` once that update is saved, as in the table. This
+  happens even when the host was only full. A new owner never calls `Acquire` again for a record
+  it finds in `acquiring`. Once the record is `lost`, retrying the same ID gets 410, so the
+  caller creates a sandbox with a new ID.
+- **The last write was saved, but the owner couldn't confirm it.** The owner has released the VM,
+  but the record is `active`. The next owner tries to claim the VM. Calls, including a retried
+  create, get *unreachable* until the record is `lost`. No job can have started, because no token
+  was returned.
+- **No replacement while the record exists.** During that time, phase 1 never creates a
+  replacement VM under the same ID, and the recorded expiry never permits one.
 - **How long records are kept.** A record in a final state (`released` or `lost`) is kept for a
   configurable time, which is at least the maximum lifetime in the record. The time counts from
   when the record enters that state. What removes the record when no actor is active is an *open
   question*.
-- **After a record is removed,** its ID could be created again, as a new sandbox with a new token.
-  Even a delayed *create* could do this, so callers should never reuse IDs. The old token still
-  gets 410.
+- **After a record is removed,** even a delayed *create* can make a new sandbox with its ID and a
+  new token. Its VM may overlap with an old VM left by a delayed `Acquire` or a stopped driver.
+  The old token is still never accepted for the new sandbox. Callers should never reuse IDs.
 
 **When an actor moves**
 1. The old owner sees that the sandbox has a lease, and detaches without releasing the VM. This
@@ -1022,13 +1057,15 @@ sequenceDiagram
   only ever moves the recorded expiry later.
 - **The provider enforces the deadline** on its own clock, even when daprd is down. It may kill
   the VM late, by a documented margin, but never early. A stopped driver is the exception, below.
-- **Safety never depends on comparing clocks.** The recorded expiry is used only for reporting
-  and cleanup. It never permits a replacement, so delayed messages and clock skew can't cause
-  one.
+- **Token and fencing checks never compare clocks.** The recorded expiry is used only for
+  reporting and cleanup. It never permits a replacement while the record exists (see **After a
+  record is removed** above for what can happen later).
 - **When the deadline passes,** the provider kills the VM and any running job, within the margin.
-  The record changes as in the state table. Once it is `lost`, calls with the old token get 410.
+  The record changes as in the state table. Once it is `lost`, owners that have seen this answer
+  410 to calls with the old token.
 - **If a renewal is confirmed but not recorded,** the VM can outlive the recorded expiry plus the
-  margin. The sandbox may already be `lost` by then, but that never permits a replacement.
+  margin. The sandbox may already be `lost` by then. That never permits a replacement while the
+  record exists.
 - **A stopped driver can't enforce a deadline.** The PoC starts VMs detached, so they may outlive
   the driver, and nothing would enforce their deadlines until it restarts. Phase 1 needs either
   VMs that end with the driver or a separate watchdog. The phase 1 gate tests the result.
@@ -1064,8 +1101,9 @@ In each row where the sandbox survives, it still ends if it's deleted or its dea
 **Unreachable is not lost.** A network partition doesn't prove that a host crashed, and neither
 does "not found" from a driver. So while the record is `active`, a call that can't use the VM
 gets the proposed *unreachable* error, not 410. A delete that can't finish in `releasing` gets it
-too. The error says whether the stop is confirmed.
-*Unreachable* is something the owner reports. It isn't one of the record's states.
+too. The error says whether the stop is confirmed. That is "not confirmed" unless the owner has
+the provider's confirmation. *Unreachable* is something the owner reports. It isn't one of the
+record's states.
 
 **Open questions** for phase 1 (each an *open question*):
 - **How VMs end on time when the driver stops:** with the driver, or through a separate watchdog.
@@ -1080,13 +1118,15 @@ too. The error says whether the stop is confirmed.
 - **Confirming that a VM is gone.** `Release` returns before that, so its reply isn't proof. How
   does the provider prove it, including after a lost reply, a driver restart or its own removal
   of the instance?
+- **A stronger rule for `lost`.** Should `lost` need confirmed fencing or a confirmed stop first?
 - **Sandboxes without an active actor.** What marks their records `lost` and later removes them?
   It could be a reminder or a fenced cleanup job. How are failed creates limited, since each one
   leaves a record?
 - **Removing a component.** Who serves renewals, job reads, deletes and forwarding for its
   existing leases?
-- **Draining a host.** How are daprd's shutdown and the driver's coordinated? The PoC driver tries
-  to destroy its VMs on SIGTERM and has no drain limit.
+- **Draining a host.** How are daprd's shutdown and the driver's coordinated? On
+  SIGTERM, the PoC driver waits up to 5 s for in-flight calls, then tries to destroy its VMs. It
+  has no drain period for leased jobs.
 
 #### Proposed driver contract changes
 
