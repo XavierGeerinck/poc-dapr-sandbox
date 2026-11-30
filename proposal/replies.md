@@ -1,30 +1,31 @@
-*Four draft replies, for the threads named below. None of them has been posted. Each one can be
-posted before or after #110 and #111 are updated. Paste only the text below each "Reply" line.*
+*Four draft replies, for the threads named below. None of them has been posted. The line above each reply says whether #111 must be updated first. Paste only the text below each "Reply" line.*
 
 ## To `WhitWaldo`
 
 Where: https://github.com/dapr/proposals/pull/111
 
-Fill in the timeline placeholder before posting.
+Update #111 first. Posting this first would mention the isolation bug before its public explanation exists. Also fill in the timeline placeholder before posting.
 
 Reply:
 
-Hi `WhitWaldo`, following up on my ping: how is the repository coming along, and what do you need from me to set up permissions? I'm still willing to lead and help move the PR.
+Hi `WhitWaldo`, following up on my ping: how is the repository coming along, and what do you need to set up permissions? I'm still willing to lead.
 
-I'd suggest this order, with a gate for each phase:
+I'd suggest this order. No phase gate has been run:
 
-0. Move the PoC. It builds, its tests and bare-metal benchmark pass, the ACL security review is done, and a known isolation bug after driver restarts is fixed.
-1. GitHub runner. Its tests and security requirements are met, with their open questions answered.
-2. Dagger engine. It runs in a VM, its cache survives restarts, two VMs can't write to one disk, and endpoint authentication passes security review.
-3. Suspend and resume. Sandboxes keep their ID and promised state, and never silently start empty.
+- Phase 0, move the PoC: it must build and pass its tests and bare-metal benchmark. The ACL security review must be finished and a known isolation bug fixed.
+- Phase 1, GitHub runner: it must pass its tests, meet its security requirements and settle related open questions.
+- Phase 2, Dagger engine: its cache must survive VM restarts, its disk must have one writer at a time, and endpoint authentication must pass security review.
+- Phase 3, suspend and resume: sandboxes must resume with their ID and promised state, never silently empty.
 
-Only the PoC is built. Runtime moves also need components-contrib provider work and maintainer approval.
+Only the PoC is built. Runtime moves also need components-contrib work and maintainer approval.
 
 Timeline: [TIMELINE: Xavier to fill in]
 
 ## To `JeffreyJPZ`
 
 Where: https://github.com/dapr/proposals/pull/111
+
+This works alone, so it can be posted before or after #111 is updated.
 
 Reply:
 
@@ -34,11 +35,13 @@ A Substrate provider is possible if Dapr keeps the sandbox IDs, access control a
 
 This is untested. Any such provider would need to answer how to run commands, release and delete without losing state, reject late calls after an actor moves, and handle two idle policies.
 
-No phase depends on this, and no PoC is planned. Thanks for raising it, and for keeping an eye on how this evolves!
+The current plan doesn't depend on this, and no PoC is planned. Thanks for raising it, and for keeping an eye on how this evolves!
 
 ## To `sicoyle`
 
 Where: https://github.com/dapr/dapr-agents/issues/939
+
+Update #111 first. Until then, the linked text doesn't explain the provider design.
 
 Reply:
 
@@ -53,6 +56,8 @@ Could I have some time on an upcoming Dapr Agents community call to discuss this
 ## To `nelson-parente`
 
 Where: https://github.com/dapr/dapr/issues/10939
+
+Update #111 first. Until then, the linked text doesn't explain leased and persistent sandboxes.
 
 Reply:
 
