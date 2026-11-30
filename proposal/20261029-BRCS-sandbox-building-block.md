@@ -1310,13 +1310,14 @@ describes the plan.
 **What phase 1 adds**
 - **States.** There are five monitoring states: *starting*, *running*, *leased*, *unreachable* and
   *releasing*. They aren't the states stored in the [record](#phase-1-leases-and-ownership).
-  - **What is counted.** A leased sandbox is counted once, in one state, even if its actor has
-    moved. An unleased sandbox is counted once for each activation of its actor, and each
-    activation has one state. So the same unleased ID can appear more than once. For example, its
-    old activation can be *releasing* while a new one is *running*, even on another host.
-  - ***Unreachable*** is only for leased sandboxes. It means that the sandbox's current owner can't
-    use its VM, and that the sandbox isn't `releasing`, `released` or `lost`. The VM's host being
-    down is only one possible cause.
+  - **What is counted.** A leased sandbox is counted at most once, even if its actor has moved. An
+    unleased sandbox is counted at most once for each activation of its actor. So the same
+    unleased ID can appear more than once. For example, its old activation can be *releasing*
+    while a new one is *running*, even on another host. Nothing is counted in two states, but the
+    five states may not cover every case (see the open questions below).
+  - ***Unreachable*** is only for leased sandboxes whose record is `active`. It means that the
+    sandbox's current owner can't use its VM. The VM's host being down is only one possible cause.
+    A sandbox whose record is `acquiring` always counts as *starting*.
   - ***Releasing* comes before *unreachable*.** A releasing sandbox that can't be reached still
     counts as *releasing*, even if a delete call gets the *unreachable* error.
   - **Unleased sandboxes are never *unreachable*.** If the host of one doesn't answer, the result
@@ -1334,7 +1335,7 @@ describes the plan.
 - **Metrics,** per host and component. Sandbox IDs are never metric labels, because there can be
   too many of them.
   - **State counts** use the VM's host. For *starting*, that is the intended host. So a leased
-    sandbox whose actor has moved is counted once, under its VM's host.
+    sandbox whose actor has moved isn't counted twice.
   - **All other metrics** use the host that records them:
     - lost sandboxes;
     - warm and filling VMs, and capacity;
@@ -1376,7 +1377,10 @@ describes the plan.
 - **Actors on another host.** How does the VM's host learn the state of a sandbox whose actor is
   elsewhere?
 - **Sources for leased sandboxes.** Which daprd reports each state of a leased sandbox, and from
-  which source (memory, the record or the provider)? This includes after a daprd restart.
+  which source (memory, the record or the provider)? This includes after a daprd restart. Which
+  state, if any, counts in these two cases?
+  - The sandbox has no current owner.
+  - Its lease has expired, but the margin hasn't passed.
 - **When the VM's host is down or unknown.** Who reports *unreachable* sandboxes and last-known
   values, and which host label do they use?
 - **Several entries for one unleased ID.** How does the list tell them apart without exposing
@@ -1408,7 +1412,10 @@ How to read it:
   11 + 12 + 1 = 24. The last known count may be out of date, and doesn't show that the VM is
   still running or has stopped. This view of the host depends on the open question above about
   who reports *unreachable* sandboxes and last-known values, and under which host label.
-- **Capacity counts sandboxes only.** Warm VMs aren't part of it.
+- **"n/32" isn't the capacity in use.** It compares the number of sandboxes counted on that host
+  with the host's capacity of 32. Capacity is a limit on sandboxes only, so warm VMs aren't part
+  of it. The number counted can be above the capacity in use, and even above 32. That's because
+  it includes *releasing* sandboxes, whose slots the provider may already have freed.
 
 #### Phases 2 and 3: outline
 
