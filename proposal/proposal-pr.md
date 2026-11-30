@@ -28,7 +28,7 @@ The new features and the bug fix are only designed. None of this new work is bui
 **Status**
 - **Built:** the PoC, which has only disposable sandboxes without leases. The proposal says which parts are measured and which aren't.
 - **Not built:** leases, jobs, egress (outbound network rules), the runner, the phase 1 security requirements and monitoring, and all of phases 2 and 3.
-- **Gates:** none of the phase gates has been run. The PoC's benchmark results don't count as passing phase 0's gate, which has to be run in the `dapr-sandbox` repository.
+- **Gates:** none of the phase gates has been run. The PoC's benchmark results don't count as passing phase 0's gate, which has to be run in the PoC's new `dapr-sandbox` repository.
 
 **Proof of concept**
 - [XavierGeerinck/poc-dapr-sandbox](https://github.com/XavierGeerinck/poc-dapr-sandbox):
@@ -42,7 +42,7 @@ The new features and the bug fix are only designed. None of this new work is bui
 
 This breaks isolation between sandboxes of the same component: the driver accepts one sandbox's calls on another's instance. **It isn't fixed.** Phase 0 must fix it before others use the PoC.
 - **Tested,** in the driver's service with its in-memory backend. The test shut the service down cleanly, then created a new one in the same process. The new service restored the component from its state directory, without an `Init`. Before new sandbox B acquired an instance, old sandbox A's ID wasn't found. Afterwards, A's ID ran an `Exec` on B's instance, and a `Release` with it removed B's instance.
-- **Not tested:** end to end with daprd, with a real restart of the driver process, or with real VMs. From reading the code, a stale call or cleanup from A's actor could reach B's VM in daprd too. `expectedActivation` wouldn't catch this, because A's token still matches its actor.
+- **Not tested:** end to end with daprd, with a real restart of the driver process, or with real VMs. A forced restart wasn't tested. From reading the code, a stale call or cleanup from A's actor could reach B's VM in daprd too. `expectedActivation` wouldn't catch this, because A's token still matches its actor.
 
 [Known limitations](https://github.com/XavierGeerinck/dapr-proposals/blob/sandbox-building-block/20261029-BRCS-sandbox-building-block.md#known-limitations) has the details, and the PoC's other limitations.
 

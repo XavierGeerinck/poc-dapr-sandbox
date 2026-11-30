@@ -4,7 +4,7 @@
 
 Where: https://github.com/dapr/proposals/pull/111
 
-Update #111 first. Posting this first would mention the isolation bug before its public explanation exists. Also fill in the timeline placeholder before posting.
+Update the #111 branch and description first. Posting this first would mention the isolation bug before its public explanation exists. Also fill in the timeline placeholder before posting.
 
 Reply:
 
@@ -14,7 +14,7 @@ I'd suggest this order. No phase gate has been run:
 
 - Phase 0, move the PoC: it must build and pass its tests and bare-metal benchmark. The ACL security review must be finished and a known isolation bug fixed.
 - Phase 1, GitHub runner: it must pass its tests, meet its security requirements and settle related open questions.
-- Phase 2, Dagger engine: its cache must survive VM restarts, its disk must have one writer at a time, and endpoint authentication must pass security review.
+- Phase 2, Dagger engine: it must run in a VM, keep its cache across VM restarts, allow one disk writer, and pass endpoint authentication security review.
 - Phase 3, suspend and resume: sandboxes must resume with their ID and promised state, never silently empty.
 
 Only the PoC is built. Runtime moves also need components-contrib work and maintainer approval.
@@ -41,7 +41,7 @@ The current plan doesn't depend on this, and no PoC is planned. Thanks for raisi
 
 Where: https://github.com/dapr/dapr-agents/issues/939
 
-Update #111 first. Until then, the linked text doesn't explain the provider design.
+Update the #111 branch and description first. Until then, the linked text doesn't explain the provider design.
 
 Reply:
 
@@ -51,13 +51,13 @@ Provider choice is part of the design. Dapr would keep the sandbox IDs, access c
 
 Agent Substrate is a different project from agent-sandbox. A Substrate provider is possible if Dapr keeps that role, but it's untested, and no phase depends on it.
 
-Could I have some time on an upcoming Dapr Agents community call to discuss this and hear what Dapr Agents would need? It could fit well alongside `JeffreyJPZ`'s idea, if they'd like to join.
+I saw that you suggested to `JeffreyJPZ` discussing their sandbox idea on an upcoming Dapr Agents community call. Could I join that call, or have time on another one, to discuss this and hear what Dapr Agents would need?
 
 ## To `nelson-parente`
 
 Where: https://github.com/dapr/dapr/issues/10939
 
-Update #111 first. Until then, the linked text doesn't explain leased and persistent sandboxes.
+Update the #111 branch and description first. Until then, the linked text doesn't explain leased and persistent sandboxes.
 
 Reply:
 
