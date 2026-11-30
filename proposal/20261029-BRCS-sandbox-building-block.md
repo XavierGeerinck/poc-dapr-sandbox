@@ -324,7 +324,7 @@ Each phase has its own gate, and its work carries the status labels defined in t
   hop, and a new route that needs a security review.
 - **Waiting for the provider** (*designed*). Create and renew would return only after the
   provider confirms and the record is updated, so a lease operation waits on both the provider
-  and the store.
+  and the store. Deleting a leased sandbox would also write its record and wait for the provider.
 - **Interface and test work moves later.** Phase 1 would be built in `dapr-sandbox`, on the PoC's
   gRPC contract, and would not wait for the provider work in components-contrib. So some
   interface and test work would move there later, and phase 1 would first be proven with a
@@ -1185,7 +1185,267 @@ record's states.
   host pod, so Kubernetes deletes the claim along with that pod. This is right for unleased
   sandboxes. Leases on it need their own design.
 
+#### Phase 1: the GitHub runner
+
+**Status: designed.** Nothing in this section is built, and no result covers it. The present tense
+describes the plan.
+
+This is an example of how to use leases and jobs. A separate **controller** app, outside Dapr,
+handles everything that is specific to GitHub. For each job:
+1. **It gets a configuration.** When it receives a queued job, it asks GitHub for the
+   configuration of a runner that runs only one job.
+2. **It starts the runner.** It creates a [leased sandbox](#phase-1-leases-and-ownership) and
+   starts the runner in it as a [job](#phase-1-jobs), with the configuration on the job's stdin.
+   A retried Start uses the same activation token, `jobId` and command spec.
+3. **It follows the job.** It renews the lease and polls the job. If the sandbox is lost, it
+   reports the failure, as described below.
+4. **It cleans up.** Once the job has ended, it collects the result. Its last step is to delete
+   the sandbox.
+
+**The runner's configuration is a secret**
+- **In Dapr.** The configuration is only ever passed on stdin. It is never in the job's arguments
+  or environment in Dapr, in the record or in logs.
+- **In the VM.** The official runner takes its configuration from an argument or an environment
+  variable, not from stdin. So a small wrapper inside the VM reads stdin and sets the variable
+  for the runner. The runner then writes the configuration to disk.
+- **The limit.** Code in the VM may be able to read the configuration, including the workflow's
+  own code.
+
+**When the sandbox is lost**
+- **The report says whether the stop was confirmed.** A 410 or *unreachable* error doesn't prove
+  that the job has stopped, and neither does the `lost` state, unless the provider confirmed the
+  stop. The controller never says that the job has stopped without that confirmation. If the API
+  doesn't say that the stop was confirmed, the report says "not confirmed".
+- **The job may still be running, or may not have started yet.** Without a confirmed stop, it
+  could even start for the first time after another owner has reported the sandbox as `lost`
+  (see **What `lost` means** in [Phase 1: leases and ownership](#phase-1-leases-and-ownership)).
+- ***Unreachable* isn't `lost`.** The sandbox may become usable again.
+- **The controller doesn't retry.** It never retries the workflow or automatically starts a lost
+  job again, because its steps may already have had side effects. Starting it again could
+  duplicate its effects outside the VM, such as a deployment. Dapr only prevents duplicates when
+  Start is retried with the same activation token. It can't prevent them for a new sandbox or for
+  `Exec` (see **What "never runs twice" covers** in [Phase 1: jobs](#phase-1-jobs)).
+
+**Deleting the sandbox.** A delete isn't reported as done until the provider confirms that the VM
+is gone. How a provider proves that is an *open question* (see **Open questions** in
+[Phase 1: leases and ownership](#phase-1-leases-and-ownership)).
+
+**What the example covers.** It is for jobs that need no container engine inside the VM. A job
+that uses Dagger can set `DAGGER_ENGINE` to an existing engine outside the sandbox, if the egress
+rules allow it.
+
+#### Phase 1: security
+
+**Status: designed.** Nothing in this section is built. The present tense describes the plan,
+except for today's behaviour.
+
+Today, any authenticated app in the namespace can run commands in, or delete, any sandbox of a
+host app. That isn't acceptable for CI credentials, so phase 1 can't pass its gate without these
+requirements:
+- **Owner binding.** Here, a sandbox's owner is an app, not the activation that the leases section
+  calls an owner.
+  - A leased sandbox belongs to the app ID and namespace that created it. They come from the
+    verified mTLS identity, never from a request field.
+  - Only that app can use, renew or delete the sandbox. Sharing one is future work.
+- **mTLS.** Leases and jobs require it. Without it, daprd refuses to load the component. A
+  development-only opt-out must be explicit, log a warning and be refused on Kubernetes.
+- **Egress** (outbound network)
+  - It is denied by default. Rules allow specific destinations and ports.
+  - It is enforced outside the guest, so code in the VM isn't relied on to enforce it.
+  - Metadata addresses (such as those of cloud instance metadata services), the host, cluster
+    services and other sandboxes stay blocked unless a rule allows them.
+  - The rules also cover DNS. A name that resolves to a blocked address must not bypass them.
+  - The syntax of the rules and how they are enforced are an *open question*. Any answer must
+    meet the requirements above.
+- **Secrets.** They are kept out of Dapr's state, logs and traces. Templates and warm VMs contain
+  no job secrets. Code in the VM can still read any secret given to it.
+- **Reviews.** Two changes need a security review: the existing ACL change (see
+  [Upstream changes in the PoC branch](#upstream-changes-in-the-poc-branch)), which is reviewed
+  in phase 0, and the new host-to-host route.
+
+**What stays the same**
+- **Privileges.** The driver container is still privileged. This remains a limitation (see
+  [Operational requirements](#operational-requirements)).
+- **Unleased sandboxes** keep the PoC's access model during alpha. They still need owner binding
+  before beta.
+
+#### Phase 1: monitoring
+
+**Status: designed.** Nothing under **What phase 1 adds** is built. The present tense there
+describes the plan.
+
+**What exists today**
+- **Active actors.** Dapr's metadata API reports the number of active actors of each type on each
+  daprd. This includes sandbox types, but an active actor may not have a VM yet.
+- **Timing.** Each `Exec` response includes its own timing.
+- **Components.** Dapr's generic component metrics cover loading the component.
+- **What's missing.** There are no metrics for sandboxes themselves, and no way to list them. The
+  PoC's microVM driver counts its warm, live and filling VMs, but daprd can't read those counts.
+  (A **filling** VM is being prepared for the warm pool.) The old Dapr dashboard,
+  [dapr/dashboard](https://github.com/dapr/dashboard), is archived.
+
+**What phase 1 adds**
+- **States.** Each sandbox is counted once, as *starting*, *running*, *leased*, *unreachable* or
+  *releasing*. These are monitoring states, not the states stored in the
+  [record](#phase-1-leases-and-ownership). A `released` sandbox isn't live, so it isn't counted.
+  Recently lost sandboxes are counted separately, and `lost` doesn't mean that the VM has
+  stopped.
+- **Metrics,** per host and component. Sandbox IDs are never metric labels, because there can be
+  too many of them. The metrics cover:
+  - sandboxes by state, and lost sandboxes;
+  - warm, live and filling VMs, and capacity;
+  - the acquire path and latency, and `Exec` latency;
+  - jobs by result;
+  - lease renewals and expiries;
+  - owner takeovers (when a new activation of the actor takes over a leased sandbox).
+- **Counts from the provider.** The optional stats RPC (see
+  [Proposed driver contract changes](#proposed-driver-contract-changes)) supplies the warm,
+  filling and capacity figures. Without it, they show as unknown, never as zero.
+- **A paginated list** (proposed API). Each entry has the sandbox's ID, component, state, host,
+  age and lease time left. It never includes commands, output, activation tokens or secrets.
+  - **Where the data comes from.** Unleased sandboxes come from each host's memory, with no
+    state-store calls. Leased ones are reconciled with their records.
+  - **What may be out of date.** The result says when it was collected and which hosts didn't
+    answer. A host that didn't answer is never shown as having no sandboxes.
+  - **Lost sandboxes.** If the list shows them, their entries say whether the stop was confirmed.
+    When no actor is active, how a record becomes `lost` and is later removed is an
+    *open question* (see **Open questions** in
+    [Phase 1: leases and ownership](#phase-1-leases-and-ownership)).
+  - **Access.** An app sees only the sandboxes that it created. Seeing all of them needs a
+    separate operator permission. Unleased sandboxes don't record a creator today, so only
+    operators can list them in phase 1.
+- **A Grafana dashboard** for the metrics, next to Dapr's existing ones. This proposal doesn't
+  promise a new web UI. The list API supports per-sandbox views, like the grid below.
+
+![Illustrative overview of 24 sandboxes by state on three hosts. One actor has moved from sandbox-pool-0 to sandbox-pool-1 while its VM keeps running on sandbox-pool-0. sandbox-pool-2 is not responding.](resources/20261029-BRCS-sandbox-building-block/sandbox-overview.svg)
+
+*Illustrative view of the proposed monitoring data. Not a screenshot, and not measured results. Inspired by the overview on [ate.dev](https://ate.dev/).*
+
+How to read it:
+- **The actor that moved.** The marked sandbox's VM runs on `sandbox-pool-0`, but its actor has
+  moved to `sandbox-pool-1`. The VM stays where it is because the sandbox is leased. It counts
+  towards the live sandboxes of `sandbox-pool-0`, because the host cards count each sandbox where
+  its VM runs.
+- **Leased and running don't overlap.** *Leased* means running with an active lease, and *running*
+  means running without one. So each sandbox is counted once, and the five states add up to 24.
+  The sandbox that was lost in the last hour isn't one of the 24.
+- **A host that doesn't answer isn't shown as empty.** `sandbox-pool-2` shows "No response" and
+  its last known count, 1 live. That sandbox is still part of the total: 11 + 12 + 1 = 24. The
+  last known count may be out of date, and doesn't show that the VM is still running or has
+  stopped.
+- **Capacity counts sandboxes only.** Warm VMs aren't part of it.
+
+#### Phases 2 and 3: outline
+
+**Status: designed in outline only.** Nothing in this section is built, and no result covers it.
+The present tense describes the plan.
+
+**Phase 2: Dagger engine.** This is the example for the persistent lifecycle and the `disk`
+and `endpoint` capabilities. Dagger in microsandbox is untested.
+- **Feasibility comes first.** Phase 2 starts with a spike (a short experiment) to find out
+  whether Dagger works in microsandbox. This is what is known so far:
+  - Dagger needs a privileged container.
+  - microsandbox documents
+    [running Docker in a sandbox](https://github.com/superradcompany/microsandbox/blob/main/docs/how-to/docker/docker-in-sandbox.mdx)
+    on an ext4 disk. That doesn't show that Dagger works there.
+  - In [dagger/dagger#9319](https://github.com/dagger/dagger/issues/9319), Dagger failed on Kata
+    Containers because of Kata's virtio-fs storage. In that report, a memory-backed volume worked
+    around it, but such a volume isn't a persistent disk.
+- **Identity.** Each engine has a stable sandbox ID. The caller decides which checks use which
+  engine.
+- **Disk.** Before a new VM attaches the disk, the storage layer or the provider must stop the
+  old VM from writing to it. A generation stored in Dapr can't do that alone. If this fencing
+  can't be confirmed, the disk isn't attached elsewhere.
+- **Endpoint.** The caller gets a private address and connects to it directly, so its traffic
+  doesn't pass through actor calls.
+  - All connections in one Dagger session must reach the same engine.
+  - The endpoint needs authentication, for example Dagger's mutual TLS. Dagger's plain `tcp://`
+    address has none (see its
+    [self-hosting guide](https://github.com/dagger/dagger/blob/main/docs/current_docs/self-hosting/index.mdx)).
+- **Idle policy.** Actor calls don't show whether an endpoint is in use. So the engine stays up
+  until it is stopped explicitly, unless a provider can report activity reliably.
+- **Open** (each an *open question*):
+  - disk types, and where disks are placed;
+  - restarting after a host crash;
+  - endpoint credentials and how they are rotated;
+  - upgrades.
+
+**Phase 3: suspend and resume.** It depends on phase 2's persistent lifecycle.
+- **What it replaces.** The `suspend` capability replaces the earlier idea of saving and restoring
+  a sandbox to the binary store.
+- **Identity.** A suspended sandbox keeps its ID. Resuming it creates a new activation token,
+  unless the provider proves continuity.
+- **Caveats.** Open connections don't survive, and a restore on a different CPU type may fail.
+  Falling back to a disk-only restore must be explicit, because it loses the memory.
+- **Open** (each an *open question*):
+  - where snapshots are stored;
+  - encryption;
+  - retention;
+  - how to switch over atomically.
+
+#### Providers and languages
+
+**Status.** Each of the three ways to deliver a provider below has its own status. The provider
+interface in components-contrib is *designed*, not built, and no provider supports a capability
+yet.
+
+**What a provider supplies.** Dapr's actors own the sandbox IDs, which host pod owns which
+sandbox, routing, idle cleanup, access control and the API. A **core** provider supplies only
+three things:
+- a warm, isolated environment;
+- a way to run commands in it;
+- a way to delete and list its own sandboxes.
+
+**Capabilities add requirements.** Each [capability](#capabilities) that a provider reports asks
+more of it. For `leases`, for example, the provider must check the activation token, generation
+and owner ID, and enforce each VM's deadline. A provider must pass a capability's contract tests
+before its docs claim support for it (see
+[Proposed driver contract changes](#proposed-driver-contract-changes)).
+
+**Choosing a provider.** As with other building blocks, a component chooses its provider with
+`type: sandbox.<provider>`. Under the plan, the Go interface would be in components-contrib.
+Providers that need the host's hypervisor would stay pluggable.
+
+**Three ways to deliver a provider**
+
+| Way | Example | Status |
+|---|---|---|
+| In components-contrib, on top of a cluster API | `sandbox.agentsandbox`, on kubernetes-sigs/agent-sandbox. It would be the first contributed provider | *Designed*, not built. Core-only at first |
+| Pluggable, for drivers that need the host's hypervisor | The PoC's microsandbox driver, registered as `sandbox.microvm` | Built. *Measured* for the workloads listed at the start of [Design](#design), *built, not measured* for the rest. It supports none of the capabilities |
+| In components-contrib, on top of a sandbox service's API | A service such as OpenSandbox's server, E2B or Daytona | Future work, not built. No phase covers it, and whether to add one is an *open question* |
+
+Of these examples, only the microsandbox driver is built. The PoC also has the built-in
+`sandbox.process` driver, which has no isolation and is only for development and tests (see
+[Inside daprd](#inside-daprd)). Moving it to components-contrib is *designed*.
+
+**Agent Substrate as a possible provider** (*open question*, untested). Agent Substrate and
+kubernetes-sigs/agent-sandbox are different projects. No phase depends on a Substrate provider.
+- **The condition.** A Substrate provider is possible only if Dapr keeps the sandbox ID, access
+  control and idle policy. Substrate would keep the physical placement and the snapshots, and
+  Dapr would store a reference. If Dapr couldn't keep its role, this would be a separate
+  integration, not a provider.
+- **Questions that any such provider must answer** (each an *open question*):
+  - How would it run commands? Substrate's control API has no exec call.
+  - How would release and delete map to Substrate without losing state?
+  - How would generations be enforced?
+  - How would the two idle policies work together?
+
+[Alternatives considered](#alternatives-considered) covers when to choose Substrate instead.
+
+**Languages.** Pluggable providers run outside daprd and talk to it over gRPC. So the Rust driver
+adds no Rust to the runtime, and a pluggable provider doesn't have to be written in Go. Where the
+Rust driver is hosted and released is an *open question*.
+
+**State.** Leased and persistent sandboxes need *actor* state (*designed*). They don't use
+workflow state. A component with neither leases nor persistence makes no state-store calls per
+sandbox, but its host app still needs an actor state store to host actors (see
+[Hosting model](#hosting-model)).
+
 #### Known limitations
+
+These are limitations of the PoC. Each entry ends by naming the phase that addresses it, if there
+is one. When a phase would cover only part of a limitation, the entry says which part. None of
+this work is built.
 
 - **Known bug: instance IDs can repeat after a driver restart.** This breaks isolation between
   sandboxes of the same component: the driver accepts one sandbox's calls on another's instance.
@@ -1199,17 +1459,23 @@ record's states.
   - **Not tested:** end to end with daprd, with a real restart of the driver process, or with
     real VMs.
   - **In daprd, from reading the code.** daprd doesn't call `Init` again after a driver restart.
-    A's actor keeps its instance ID and activation token unless one of its calls fails first,
-    because the driver is down or doesn't know the ID. A later call or idle cleanup by
-    that actor could then reach B's VM. `expectedActivation` wouldn't catch this, because A's
+    A's actor keeps its instance ID and activation token until it is removed. Deletes, halts and
+    idle cleanup remove it, and so does an `Exec` or session start that fails because the driver
+    is down or doesn't know the ID. A failed session send or close doesn't. When the actor is
+    removed, daprd sends a `Release` with the old ID. So a later call from that actor, or
+    that `Release`, could reach B's VM. `expectedActivation` wouldn't catch this, because A's
     token still matches its actor.
   - **Planned fix** (*designed*, phase 0): never reuse an instance ID, and check every provider
-    (see [Proposed driver contract changes](#proposed-driver-contract-changes)).
+    (see [Proposed driver contract changes](#proposed-driver-contract-changes)). Addressed in
+    phase 0.
 - **Sandboxes are lost on placement changes, and a command running during the change is cut
-  short** (see [Lost sandboxes](#lost-sandboxes)). Saving and restoring state that must survive
-  is planned for phase 3, suspend and resume.
+  short** (see [Lost sandboxes](#lost-sandboxes)).
+  - **What the phases would cover.** Saving and restoring state that must survive is planned for
+    phase 3. Phase 1 covers only sandboxes with a lease: the VM and its job can survive a move, as
+    long as the VM's host stays. An `Exec` can still be cut short, even with a lease. Sandboxes
+    without a lease are still lost. Addressed in phase 1.
 - **A full host blocks caller-chosen IDs.** The same ID keeps getting 429 until that host has
-  capacity (see [Full hosts](#full-hosts)).
+  capacity (see [Full hosts](#full-hosts)). Not addressed by these phases.
 - **The template holds a warm disk and page cache only.**
   - **Why.** `setup` commands are processes that exit, and microsandbox refuses a full snapshot
     while one of its jobs is running. So the template does not hold a running interpreter
@@ -1222,9 +1488,14 @@ record's states.
       the others. A cold `python3 -c` that imports the same modules took 34–38 ms.
     - It needs a real session protocol.
     - It needs an explanation of the slow mode.
+  - **Phases.** Phase 3 would save a sandbox's own memory. It wouldn't change what the template
+    holds. Not addressed by these phases.
 - **Any authenticated app in the namespace can exec in or delete any sandbox of a host app.**
   - There is no per-sandbox owner binding.
   - Dapr's `accessControl` policies do not cover actor calls.
+  - **What phase 1 would cover.** It adds owner binding only for leased sandboxes (see
+    [Phase 1: security](#phase-1-security)). Unleased sandboxes still need it before beta.
+    Addressed in phase 1.
 - **Admission counts VMs, not memory.** `maxSandboxesPerHost` × `memoryMiB` can exceed the
   container's memory limit, and the limit is what bounds a pod.
   - With `singleProcessOOMKill`, an OOM kill should take the VM that grew, and that sandbox
@@ -1232,9 +1503,26 @@ record's states.
   - If the driver is the largest process, it is killed instead, and every sandbox in the pod is
     lost.
   - Neither case was exercised live.
-- **Network.** Pool VMs have no network access, and there is no egress policy beyond that.
+  - **Phases.** Not addressed by these phases.
+- **Network.** Pool VMs have no network access, and there is no egress policy beyond that. Phase 1
+  would add outbound network under rules, for components with the `egress` capability.
+  Addressed in phase 1.
+- **`Init` replaces the pool.** When daprd restarts, it calls `Init` again. The PoC's microVM
+  driver then destroys the component's old VMs, even when the configuration is unchanged (see
+  [Lost sandboxes](#lost-sandboxes)). Phase 1 would change this only for providers that support
+  leases or persistence (see [Phase 1: leases and ownership](#phase-1-leases-and-ownership)).
+  With unchanged configuration, `Init` would reattach to the pool and leased VMs. With changed
+  configuration, leased VMs would keep the old one until they end. Addressed in phase 1.
+- **VMs may outlive the driver.** VMs are started detached, so they may keep running after the
+  driver stops, for example if it is killed. A restarted driver destroys leftovers only for the
+  components it restores. For any other component, that happens at the next `Init` (see
+  [Lost sandboxes](#lost-sandboxes)). Phase 1 promises only that leased VMs end with the driver
+  or at their deadline. How it does that is an *open question* (see
+  [Phase 1: leases and ownership](#phase-1-leases-and-ownership)). Addressed in phase 1.
 - **Smaller gaps** found in the PoC's reviews and not fixed are listed in
   [`docs/poc-known-gaps.md`](https://github.com/XavierGeerinck/poc-dapr-sandbox/blob/main/docs/poc-known-gaps.md).
+  The phases cover only a few of these, such as the security review of the ACL change (phase 0)
+  and the missing stats RPC (phase 1). The rest stay open. Not addressed by these phases.
 
 ### Feature lifecycle outline
 
