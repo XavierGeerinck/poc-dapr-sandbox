@@ -152,7 +152,7 @@ nor persistence would have no such record.
 
 ![Sketch of the management plane. Two app pods call sandboxes through their own daprd sidecars. Each call is one mTLS gRPC hop to the daprd of the sandbox-pool pod that owns the sandbox ID. In each host pod, daprd hosts the sandbox actors and talks to the microVM driver over a Unix socket, and the driver runs the microVMs and the warm pool. Placement and Sentry form the control plane. The actor state store's lease records, host forwarding between host pods, and monitoring are dashed, because they are only designed.](resources/20261029-BRCS-sandbox-building-block/sandbox-management-plane.svg)
 
-*Sketch of the management plane. Solid parts are built in the PoC. Dashed purple parts are designed
+*Sketch of the management plane. Solid parts are built in the PoC. Dashed blue parts are designed
 for phase 1 and not built. Names and counts are examples. Inspired by [ate.dev](https://ate.dev/).*
 
 How to read it:
