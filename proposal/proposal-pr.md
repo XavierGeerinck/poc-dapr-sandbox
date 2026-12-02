@@ -1,4 +1,4 @@
-*Draft of the new description for dapr/proposals#111, which is already open. Not posted. Proposed title: "Sandbox building block: isolated environments managed by Dapr actors". The file list and the links to the proposal match the new text only after the #111 branch is updated. Push the driver fix to the public PoC before updating the #111 branch or description.*
+*The description of dapr/proposals#111, as posted on 2026-12-02 with the #111 branch updated. Keep the two in sync.*
 
 Refs #110
 
@@ -41,7 +41,7 @@ The new features are only designed. The only new work that is built is the bug f
 
 **Fixed bug in the PoC: instance IDs could repeat after a driver restart**
 
-This broke isolation between sandboxes of the same component: the driver accepted one sandbox's calls on another's instance. The microVM driver now adds a random part to its VM names and session IDs (**built, not measured**). The fix must pass phase 0's ID tests before others use the PoC.
+This broke isolation between sandboxes of the same component: the driver accepted one sandbox's calls on another's instance. The microVM driver now adds a random part to its VM names and session IDs (**built, not measured**). The fix is merged in [poc-dapr-sandbox#1](https://github.com/XavierGeerinck/poc-dapr-sandbox/pull/1). It must pass phase 0's ID tests before others use the PoC.
 - **Tested,** with the driver's in-memory backend. One test restarts the real driver process, after SIGTERM and after SIGKILL. In both runs, the unfixed driver gives new sandbox B the same ID as old sandbox A. In-memory VMs end with the process, so neither run has leftover VMs. The SIGKILL run doesn't show what happens when real VMs outlive the driver. With the fix, the IDs differ, an `Exec` with A's old ID isn't found, and a `Release` with it leaves B's instance alone. Other tests recreate parts of the driver in one process. On the unfixed driver, A's old ID ran an `Exec` on B's instance, and a `Release` with it removed that instance. They pass with the fix. Four of the driver's 11 live tests passed on real microVMs on macOS (arm64) with the new IDs. The other seven weren't run. None of the 11 restarts the driver process.
 - **Not tested:** a driver restart with daprd or with real VMs, or stale session calls after one. The benchmark wasn't rerun with the fix. From reading the code, with the unfixed driver, a stale call or cleanup from A's actor could also reach B's VM in daprd. `expectedActivation` wouldn't catch this, because A's token still matches its actor.
 
