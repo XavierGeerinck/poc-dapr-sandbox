@@ -1,4 +1,4 @@
-*Draft of the new text for dapr/proposals#110, which is already open. Not posted. Proposed title: "Sandbox building block: isolated environments managed by Dapr actors". The links to the proposal show the new text only after the #111 branch is updated.*
+*Draft of the new text for dapr/proposals#110, which is already open. Not posted. Proposed title: "Sandbox building block: isolated environments managed by Dapr actors". The links to the proposal show the new text only after the #111 branch is updated. Push the driver fix to the public PoC, then update the #111 branch, before posting this text.*
 
 The full proposal is in [#111](https://github.com/dapr/proposals/pull/111).
 

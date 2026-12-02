@@ -514,8 +514,8 @@ So each sandbox component becomes the actor type
      registered. Until the restarted driver serves, an exec or session start without a token
      answers 429 (retry later) for a new ID routed to that pod. The sandboxes of the old
      driver process are lost, but a call to one doesn't always get 410 (see
-     [Lost sandboxes](#lost-sandboxes)). Before the
-     [instance ID fix](#known-limitations), it could even reach another sandbox's VM.
+     [Lost sandboxes](#lost-sandboxes)). Before the [instance ID fix](#known-limitations), it
+     could even reach another sandbox's VM.
 5. **Admission.** At `maxSandboxesPerHost`, `Acquire` fails fast with `RESOURCE_EXHAUSTED`, and
    the API answers 429. Callers rely on Dapr resiliency policies. Placement does not change.
 6. **The built-in `sandbox.process` driver** (`pkg/components/sandbox/process`) runs commands as
@@ -1228,9 +1228,10 @@ something the owner reports. It isn't one of the record's states.
 
 #### Proposed driver contract changes
 
-**Status: designed.** These are proposed changes, not the PoC's contract (see
-[Inside daprd](#inside-daprd)). None of them is built, including the phase 0 fix. The phase 2 and
-3 rows are designed in outline only. All new RPC and field names are proposed.
+**Status: designed,** except the microVM driver's [instance ID fix](#known-limitations), which is
+*built, not measured*. These are proposed changes, not the PoC's contract (see
+[Inside daprd](#inside-daprd)). Nothing else here is built. The phase 2 and 3 rows are designed
+in outline only. All new RPC and field names are proposed.
 
 | Proposed change | Phase |
 |---|---|
@@ -1641,18 +1642,21 @@ this work is built, except the fix in the first entry.
   sandboxes of the same component: the driver accepted one sandbox's calls on another's instance.
   The PoC's microVM driver now has a fix (*built, not measured*), but it hasn't passed the phase 0
   ID tests. They must pass before others use the PoC.
-  - **Cause.** The driver numbered its VMs. After a restart that found no leftover VMs, the numbers
-    started again, so a new sandbox B could get the instance ID that an old sandbox A had.
+  - **Cause.** The driver numbered its VMs. After a restart, it continued after the highest number
+    among the leftover VMs it found, or started again if it found none. Higher numbers used before
+    could repeat, so a new sandbox B could get the instance ID that an old sandbox A had.
   - **Fix.** VM names now also have a random 64-bit part, which is new for each pool. Session IDs
     have one too, which is new for each time the driver's backend starts.
   - **Tested,** with the driver's in-memory backend. One test restarts the real driver process,
-    after SIGTERM and after SIGKILL, without a new `Init`. The unfixed driver gives B the same ID as
-    A. With the fix, the IDs differ, an `Exec` with A's old ID isn't found, and a `Release` with it
-    leaves B's instance alone. Other tests recreate the service, pool or backend in one process. On
-    the unfixed driver, they show A's old ID running an `Exec` on B's instance and a `Release` with
-    it removing that instance, and session IDs repeating. They pass with the fix. Some of the
-    driver's live tests also pass on real microVMs with the new IDs, but none restarts the driver
-    process.
+    after SIGTERM and after SIGKILL, without a new `Init`. In both runs, the unfixed driver gives B
+    the same ID as A. In-memory VMs end with the process, so neither run has leftover VMs. The
+    SIGKILL run doesn't show what happens when real VMs outlive the driver. With the fix, the IDs
+    differ, an `Exec` with A's old ID isn't found, and a `Release` with it leaves B's instance
+    alone. Other tests recreate the service, pool or backend in one process. On the unfixed driver,
+    they show A's old ID running an `Exec` on B's instance and a `Release` with it removing that
+    instance, and session IDs repeating. They pass with the fix. Four of the driver's 11 live tests
+    passed on real microVMs on macOS (arm64) with the new IDs. The other seven weren't run. None of
+    the 11 restarts the driver process.
   - **Not tested:** a driver restart with daprd or with real VMs, or stale session calls after one.
     The benchmark wasn't rerun with the fix.
   - **In daprd, from reading the code.** daprd doesn't call `Init` again after a driver restart.
@@ -1816,8 +1820,8 @@ in `dapr-sandbox`, once its repository is ready.
 | **Phase 3: suspend and resume** | A sandbox resumes under the same ID with the state it promises, and a failed resume never silently starts empty |
 
 **Phase 0 ID tests.** "The unfixed driver" is the PoC's microVM driver as it was before the
-[instance ID fix](#known-limitations). A correct fix must pass both tests
-without any new sandbox getting an old ID.
+[instance ID fix](#known-limitations). A correct fix must pass both tests without any new sandbox
+getting an old ID.
 - **Contract test,** for each in-tree provider (today, only `sandbox.process`) and the microVM
   driver.
   - It records every ID handed out before a restart.
@@ -1899,17 +1903,17 @@ job and a Dapr job. "By its deadline" allows for the provider's documented margi
    - **The driver is killed, and isn't restarted.** The VM ends when the driver does, or at its
      deadline or within the margin after it. It isn't killed early for any other reason.
    - **The driver is killed and restarted, before `Init`.** Before any later `Init`, the test tries
-     claims, calls with the old values and retried Starts. The claims and calls, including at least
-     one retried Start with the old values, must reach the restarted driver. Attempts that fail
-     because it can't be reached don't count. If the chosen mechanism and any allowed cleanup permit
-     it, a leased VM with a running Dapr job still exists when they are tried. Either way, no old VM
-     can be claimed or used, and retried Starts never run the job again. Any old VM ends by its
-     deadline.
+     claims, calls with the old values and retried Starts. If the chosen mechanism and any
+     allowed cleanup permit it, a leased VM with a running Dapr job still exists when they are
+     tried. Either way, no old VM can be claimed or used, and retried Starts never run the job
+     again. Any old VM ends by its deadline.
    - **The driver is killed and restarted, after `Init`.** In a separate run, the same checks are
      made after `Init`, with the same VM condition and results.
-   - **Both restart runs.** Whether a restarted driver may end an old leased VM early must be
-     settled before either run. Both runs check that answer. A VM that ends with the driver doesn't
-     count as ended early by the restarted driver.
+   - **Both restart runs.** The claims and calls, including at least one retried Start with the old
+     values, must reach the restarted driver. Attempts that fail because it can't be reached don't
+     count. Whether a restarted driver may end an old leased VM early must be settled before either
+     run. Both runs check that answer. A VM that ends with the driver doesn't count as ended early
+     by the restarted driver.
 7. **Host loss and failed creates**
    - **The VM's host is killed.** The controller reports that the runner or its sandbox was lost,
      and whether the stop was confirmed. It doesn't report that a particular GitHub job failed

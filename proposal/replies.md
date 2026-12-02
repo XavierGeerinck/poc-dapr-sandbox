@@ -4,7 +4,7 @@
 
 Where: https://github.com/dapr/proposals/pull/111
 
-Update the #111 branch and description first. Also push the driver fix to the public PoC. Posting this first would mention the isolation fix before its public explanation exists. Also fill in the timeline placeholder before posting.
+First push the driver fix to the public PoC. Then update the #111 branch and description. Only then post this reply. Otherwise, it would mention the isolation fix before the fix and its explanation are public. Also fill in the timeline placeholder before posting.
 
 Reply:
 
@@ -41,7 +41,7 @@ The current plan doesn't depend on this, and no PoC is planned. Thanks for raisi
 
 Where: https://github.com/dapr/dapr-agents/issues/939
 
-Update the #111 branch and description first. Until then, the linked text doesn't explain the provider design.
+First push the driver fix to the public PoC, then update the #111 branch and description. Until then, the linked text doesn't explain the provider design.
 
 Reply:
 
@@ -57,7 +57,7 @@ I saw that you suggested to `JeffreyJPZ` discussing their sandbox idea on an upc
 
 Where: https://github.com/dapr/dapr/issues/10939
 
-Update the #111 branch and description first. Until then, the linked text doesn't explain leased and persistent sandboxes.
+First push the driver fix to the public PoC, then update the #111 branch and description. Until then, the linked text doesn't explain leased and persistent sandboxes.
 
 Reply:
 
