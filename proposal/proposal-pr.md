@@ -6,12 +6,12 @@ This PR adds a proposal for an alpha **Sandbox** building block. Dapr gives each
 
 In the proof of concept (PoC), a sandbox ID is an internal Dapr actor hosted by daprd, the way workflow actors are. Its VM comes from a pluggable `sandbox` component (driver) behind a gRPC contract that does not depend on any one VMM. The first exec or session start for an unknown ID gets a VM from a warm pool, restores one from a template snapshot, or boots one.
 
-**What's in this PR** (11 files)
+**What's in this PR** (13 files)
 - `20261029-BRCS-sandbox-building-block.md`: the proposal, following `templates/proposal.md`.
 - `resources/20261029-BRCS-sandbox-building-block/`:
   - the benchmark's report and rate-sweep chart for each of the four result sets (8 files);
-  - `sandbox-management-plane.svg`, a sketch of how Dapr manages sandboxes. It marks which parts are built in the PoC and which are only designed.
-  - `sandbox-overview.svg`, an illustration of the proposed monitoring data. It isn't a screenshot, and its numbers are made up.
+  - `sandbox-management-plane.svg` and `sandbox-management-plane-dark.svg`, a sketch of how Dapr manages sandboxes, for GitHub's light and dark themes. It marks which parts are built in the PoC and which are only designed.
+  - `sandbox-overview.svg` and `sandbox-overview-dark.svg`, an illustration of the proposed monitoring data, for GitHub's light and dark themes. It isn't a screenshot, and its numbers are made up.
 
 **What changed in this revision**
 

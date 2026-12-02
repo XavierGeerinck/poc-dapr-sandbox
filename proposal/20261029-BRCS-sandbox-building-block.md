@@ -150,10 +150,14 @@ moves. So phase 1 would add leases (*designed*): a leased VM would outlive its a
 record in the host app's actor state store would say where it runs. Components with neither leases
 nor persistence would have no such record.
 
-![Sketch of the management plane. Two app pods call sandboxes through their own daprd sidecars. Each call is one mTLS gRPC hop to the daprd of the sandbox-pool pod that owns the sandbox ID. In each host pod, daprd hosts the sandbox actors and talks to the microVM driver over a Unix socket, and the driver runs the microVMs and the warm pool. Placement and Sentry form the control plane. The actor state store's lease records, host forwarding between host pods, and monitoring are dashed, because they are only designed.](resources/20261029-BRCS-sandbox-building-block/sandbox-management-plane.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="resources/20261029-BRCS-sandbox-building-block/sandbox-management-plane-dark.svg">
+  <img alt="Sketch of the management plane. Two app pods call sandboxes through their own daprd sidecars. Each call is one mTLS gRPC hop to the daprd of the sandbox-pool pod that owns the sandbox ID. In each host pod, daprd hosts the sandbox actors and talks to the microVM driver over a Unix socket, and the driver runs the microVMs and the warm pool. Placement and Sentry form the control plane. The live call is orange. The actor state store's lease records, host forwarding between host pods, and monitoring carry a Phase 1 tag, because they are only designed." src="resources/20261029-BRCS-sandbox-building-block/sandbox-management-plane.svg">
+</picture>
 
-*Sketch of the management plane. Solid parts are built in the PoC. Dashed blue parts are designed
-for phase 1 and not built. Names and counts are examples. Inspired by [ate.dev](https://ate.dev/).*
+*Sketch of the management plane. Parts tagged "Phase 1" are designed and not built. Everything
+else is built in the PoC. The orange line is a live call. Names and counts are examples.
+Inspired by [ate.dev](https://ate.dev/).*
 
 How to read it:
 - **A call.** An app calls its own daprd, passing the host app ID, `sandbox-pool`. That daprd
@@ -1509,7 +1513,10 @@ describes the plan.
 The list, the state counts and the counts of lost sandboxes may be incomplete. Answering these
 questions won't make a result complete when hosts don't answer.
 
-![Illustrative overview of 24 sandboxes by state on three hosts. One actor has moved from sandbox-pool-0 to sandbox-pool-1 while its VM keeps running on sandbox-pool-0. sandbox-pool-2 is not responding.](resources/20261029-BRCS-sandbox-building-block/sandbox-overview.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="resources/20261029-BRCS-sandbox-building-block/sandbox-overview-dark.svg">
+  <img alt="Illustrative overview of 96 sandboxes by state on three hosts. One actor has moved from sandbox-pool-0 to sandbox-pool-1 while its VM keeps running on sandbox-pool-0. sandbox-pool-2 is not responding." src="resources/20261029-BRCS-sandbox-building-block/sandbox-overview.svg">
+</picture>
 
 *Illustrative view of the proposed monitoring data. Not a screenshot, and not measured results. Inspired by the overview on [ate.dev](https://ate.dev/).*
 
@@ -1518,28 +1525,28 @@ How to read it:
   moved to `sandbox-pool-1`. The VM stays where it is because the sandbox is leased. This leased
   sandbox is counted once, under `sandbox-pool-0`, because state counts use the VM's host. How that
   host learns the sandbox's state, and which daprd reports it, are open questions above. The marker
-  shows one example, and may not show every move. The actor host of the *unreachable* sandbox isn't
-  shown.
+  shows one example, and may not show every move. The actor hosts of the *unreachable* sandboxes
+  aren't shown.
 - **Leased and running don't overlap.** *Leased* means running with an active lease, and *running*
   means running without one. A leased sandbox that is *unreachable* or *releasing* counts only in
-  that state, not as *leased*. In this example, the five states add up to 24, and the sandbox that
-  was lost in the last hour isn't one of them. Real totals may be incomplete, because of the open
+  that state, not as *leased*. In this example, the five states add up to 96, and the 2 sandboxes
+  lost in the last hour aren't among them. Real totals may be incomplete, because of the open
   questions above and any hosts that didn't answer.
 - **The number on each card** is the number of sandboxes in the five states, by VM host. It isn't
   the driver's count of live VMs or the live-VM metric. `sandbox-pool-2` shows only a last-known
   value.
 - **A host that doesn't answer isn't shown as empty.** `sandbox-pool-2` shows "No response" and
-  its last known count, 1 sandbox. That sandbox is still part of the example's total:
-  11 + 12 + 1 = 24. The last known count may be out of date, and doesn't show that the VM is
-  still running or has stopped. This view of the host depends on the open question above about
+  its last known count, 3 sandboxes. They are still part of the example's total:
+  45 + 48 + 3 = 96. The last known count may be out of date, and doesn't show whether their VMs
+  are still running or have stopped. This view of the host depends on the open question above about
   who reports *unreachable* sandboxes and last-known values, and under which host label.
 - **Each card combines components.** The example has at least two components, because a component's
   sandboxes are either all leased or all unleased. Each card adds up its host's components,
   including their separate limits.
-- **"n/32" isn't the capacity in use.** It compares the number of sandboxes counted on that host
-  with the host's combined capacity of 32. Capacity is a limit on sandboxes only, so warm VMs aren't
+- **"n/64" isn't the capacity in use.** It compares the number of sandboxes counted on that host
+  with the host's combined capacity of 64. Capacity is a limit on sandboxes only, so warm VMs aren't
   part of it. The number counted can be above or below the capacity in use, and can even be more
-  than 32 sandboxes. It can be above because it includes *releasing* sandboxes, whose slots the
+  than 64 sandboxes. It can be above because it includes *releasing* sandboxes, whose slots the
   provider may already have freed. It can be below if a `Release` call fails, because an unleased
   sandbox is then no longer counted, but its VM may still use a slot.
 
