@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use dapr_sandbox_microvm::backend::fake::FakeBackend;
 use dapr_sandbox_microvm::backend::{BackendError, ExecResult, ExecSpec, VmBackend};
 use dapr_sandbox_microvm::config::Config;
+use dapr_sandbox_microvm::ids::random_part;
 use dapr_sandbox_microvm::pool::{
     AcquirePath, Pool, PoolError, PoolOptions, template_name, vm_name, vm_prefix,
 };
@@ -598,6 +599,14 @@ async fn names_are_valid() {
             assert!(n.starts_with(&prefix));
         }
     }
+    let random = random_part();
+    assert!(
+        regex::Regex::new("^[0-9a-f]{16}$")
+            .unwrap()
+            .is_match(&random),
+        "{random}"
+    );
+    assert!(re.is_match(&vm_name("comp", &random, u64::MAX)));
     // sha256("comp") = f562267f...
     assert_eq!(
         vm_name("comp", "0123456789abcdef", 7),
