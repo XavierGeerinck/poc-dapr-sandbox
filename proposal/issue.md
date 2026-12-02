@@ -1,4 +1,4 @@
-*Draft of the new text for dapr/proposals#110, which is already open. Not posted. Proposed title: "Sandbox building block: isolated environments managed by Dapr actors". The links to the proposal show the new text only after the #111 branch is updated. Push the driver fix to the public PoC, then update the #111 branch, before posting this text.*
+*The text of dapr/proposals#110, as posted on 2026-12-02. Keep it in sync with the issue.*
 
 The full proposal is in [#111](https://github.com/dapr/proposals/pull/111).
 
@@ -15,7 +15,7 @@ Dapr gives each isolated environment a stable ID and manages its lifecycle throu
 - **Only this is built:** a proof of concept (PoC) of disposable sandboxes without leases, with a microVM driver.
 - **Headline results:** they cover only disposable sandboxes without leases, served from the warm pool. On kind on bare-metal Linux with KVM, a new sandbox's first command (`echo ok`) had a p99 of **16.44 ms** one after another (482 of 500 requests; the other 18 needed a restore), and **11.36 ms** at 20 new sandboxes per second per host pod (all 3600 from the pool). This was timed at the caller's sidecar, across pods, before later error-path fixes, and wasn't re-measured.
 - **Not built:** leases, jobs, outbound network rules, the runner, the phase 1 security requirements and monitoring, and phases 2 and 3. None of the phase gates has been run.
-- **Fixed bug in the PoC:** after a driver restart, isolation between sandboxes of one component could break, because instance IDs could repeat. The microVM driver now has a fix (built, not measured). It was tested with the in-memory backend, including real restarts of the driver process. A driver restart hasn't been tested with daprd or real VMs. The fix must pass phase 0's ID tests before others use the PoC. See [Known limitations](https://github.com/XavierGeerinck/dapr-proposals/blob/sandbox-building-block/20261029-BRCS-sandbox-building-block.md#known-limitations).
+- **Fixed bug in the PoC:** after a driver restart, isolation between sandboxes of one component could break, because instance IDs could repeat. The microVM driver now has a fix, merged in [poc-dapr-sandbox#1](https://github.com/XavierGeerinck/poc-dapr-sandbox/pull/1) (built, not measured). It was tested with the in-memory backend, including real restarts of the driver process. A driver restart hasn't been tested with daprd or real VMs. The fix must pass phase 0's ID tests before others use the PoC. See [Known limitations](https://github.com/XavierGeerinck/dapr-proposals/blob/sandbox-building-block/20261029-BRCS-sandbox-building-block.md#known-limitations).
 
 ## Phases
 

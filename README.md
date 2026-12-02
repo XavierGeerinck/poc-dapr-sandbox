@@ -82,6 +82,7 @@ Every daprd that hosts or calls sandboxes runs with `--max-body-size 16Mi`. On K
 
 - **One driver process per daprd.** daprd's periodic `Reconcile` tells the driver which VMs it still owns, and the driver releases the others. Two daprds that share a driver (the same components socket folder) therefore destroy each other's sandboxes.
 - **A removed component keeps its warm pool.** The contract has no component close or remove call. When a component is removed from daprd, the microVM driver keeps its warm pool, also across driver restarts, until the component's state file is deleted (`<state dir>/<sha256(component)>.json`, see `driver/src/persist.rs`). On kind the state directory is a pod-scoped `emptyDir`, and the demo's `down` deletes its own.
+- **VM and session IDs never repeat across driver restarts.** They carry a random part. Drivers built before [poc-dapr-sandbox#1](https://github.com/XavierGeerinck/poc-dapr-sandbox/pull/1) used a counter that restarted with the process, so after a restart a stale call could reach another sandbox's VM. Don't use those builds.
 - **`sandbox.process` has no isolation.** daprd's built-in driver runs commands as host processes. It is for tests: it is not in stable builds (only with the `allcomponents` or `sandbox_process` build tag), and its Init fails unless the component sets `allowNoIsolation: "true"`.
 
 ## Results
