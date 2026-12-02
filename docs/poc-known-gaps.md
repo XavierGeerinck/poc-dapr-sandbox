@@ -14,6 +14,13 @@ final fix wave fixed are not listed.
 - **Security review** of the ACL change in `pkg/api/grpc/workflow_acl.go` (proposal, "Upstream
   changes in the PoC branch").
 
+## Driver restarts (`driver/src/ids.rs`, `driver/src/pool.rs`)
+
+- **Instance IDs after a restart.** Fixed: VM names and session IDs now carry 64 random bits, so
+  they don't repeat after a driver restart ([poc-dapr-sandbox#1](https://github.com/XavierGeerinck/poc-dapr-sandbox/pull/1)). Still untested: a restart with daprd or with
+  real VMs that outlive the driver, and stale session calls after a restart. The benchmark wasn't
+  rerun with the fix.
+
 ## API and error mapping (`pkg/api/universal/sandbox.go`, `pkg/messages/predefined.go`)
 
 - **Body limit.** Every daprd needs `--max-body-size 16Mi` for a capped exec, and a response over

@@ -6,7 +6,8 @@ dapr/dapr, based on `v1.19.0`. Local draft, not opened.*
 # Description
 
 This branch is a proof of concept for an alpha **Sandbox** building block. The proposal is
-`proposal/20261028-BRCS-sandbox-building-block.md` (a dapr/proposals PR, not yet opened).
+`proposal/20261029-BRCS-sandbox-building-block.md`, open as
+[dapr/proposals#111](https://github.com/dapr/proposals/pull/111).
 
 **What a sandbox is**
 - An isolated environment in which an app runs commands it does not trust.
@@ -15,8 +16,8 @@ This branch is a proof of concept for an alpha **Sandbox** building block. The p
   as it hosts workflow actors.
 - The VM comes from a driver: a component in a new `sandbox` category, usually a pluggable one.
 
-**Scope.** The branch implements the fast profile end to end: a warm pool, a template
-snapshot, and VMs thrown away on deactivation.
+**Scope.** The branch implements disposable sandboxes without leases end to end: a warm pool, a
+template snapshot, and VMs thrown away on deactivation.
 
 **Where the driver lives.** The microVM driver used for the measurements (Rust, microsandbox
 0.7.11) is not part of this PR; it lives in the companion repository.
@@ -229,8 +230,15 @@ measured fast path, and was not re-measured.
 
 ## Known limitations
 
-- **Lost sandboxes.** A sandbox is lost when placement changes for it. `expectedActivation`
-  makes the loss visible.
+- **Lost sandboxes.** A sandbox is lost when placement changes for it. If a caller sends
+  `expectedActivation`, a lost sandbox gets 410, except in the driver bug below.
+- **Instance IDs could repeat after a driver restart (fixed in the microVM driver).** VM names
+  used a counter that started again with each driver process, so a stale `Exec` or `Release` for
+  an old sandbox could reach a new sandbox's VM. The driver now adds 64 random bits to VM names
+  and session IDs ([poc-dapr-sandbox#1](https://github.com/XavierGeerinck/poc-dapr-sandbox/pull/1)). It was tested with the in-memory backend, including real restarts of
+  the driver process, but not with daprd or real VMs. From reading the code, an unfixed driver
+  could also let a stale call from daprd reach the new VM, and `expectedActivation` wouldn't
+  catch it, because the old actor's token still matches. Use a driver that includes the fix.
 - **Rebalances.** While placement moves a sandbox type, its calls stall until the new table is
   in place. In-flight calls get the drain timeout (2 s when the host app sets none); then the
   command is cut short and its caller gets 500 "interrupted by actor rebalancing" (or 410 if the

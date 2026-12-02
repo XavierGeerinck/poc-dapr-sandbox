@@ -1,74 +1,36 @@
-# Proposal: an alpha Sandbox building block (isolated microVMs addressed as actors)
+*The text of dapr/proposals#110, as posted on 2026-12-02. Keep it in sync with the issue.*
 
-*Draft issue for dapr/dapr. Local draft, not filed.*
+The full proposal is in [#111](https://github.com/dapr/proposals/pull/111).
 
-## Summary
+## The problem
 
-Add an alpha **Sandbox** building block. Apps get an API that runs commands in an isolated
-environment, such as a microVM, per sandbox ID.
+AI agents, functions and notebooks run untrusted code, and need one isolated environment per session. It must start fast, behave the same on a laptop and on Kubernetes, and not need a separate orchestration system. CI needs more. A GitHub runner needs outbound network and long jobs, and a Dagger engine needs a disk that outlives its VM.
 
-- **The sandbox ID.** It is a Dapr actor ID of an internal actor type that daprd hosts itself,
-  as it hosts workflow actors.
-- **The VM.** It comes from a driver: a pluggable component in a new `sandbox` category, behind
-  a gRPC contract that does not depend on any one VMM.
+## The core idea
 
-## Why
+Dapr gives each isolated environment a stable ID and manages its lifecycle through actors. Providers supply the isolation. MicroVMs are the main use, but the contract doesn't require one. In the design, a sandbox would be either **disposable** or **persistent**, and could have optional **capabilities**, such as outbound network, background jobs and leases. A lease would let a VM outlive its actor for a limited time.
 
-**The need.** AI agents, function execution and notebooks need one isolated environment per
-session. It must start fast and behave the same on a laptop and on Kubernetes.
+## Status
 
-**Why actors fit.** Dapr's virtual actors already give what such a system needs:
-- one live instance per ID;
-- routing to the owner pod;
-- calls that run one at a time;
-- idle cleanup.
+- **Only this is built:** a proof of concept (PoC) of disposable sandboxes without leases, with a microVM driver.
+- **Headline results:** they cover only disposable sandboxes without leases, served from the warm pool. On kind on bare-metal Linux with KVM, a new sandbox's first command (`echo ok`) had a p99 of **16.44 ms** one after another (482 of 500 requests; the other 18 needed a restore), and **11.36 ms** at 20 new sandboxes per second per host pod (all 3600 from the pool). This was timed at the caller's sidecar, across pods, before later error-path fixes, and wasn't re-measured.
+- **Not built:** leases, jobs, outbound network rules, the runner, the phase 1 security requirements and monitoring, and phases 2 and 3. None of the phase gates has been run.
+- **Fixed bug in the PoC:** after a driver restart, isolation between sandboxes of one component could break, because instance IDs could repeat. The microVM driver now has a fix, merged in [poc-dapr-sandbox#1](https://github.com/XavierGeerinck/poc-dapr-sandbox/pull/1) (built, not measured). It was tested with the in-memory backend, including real restarts of the driver process. A driver restart hasn't been tested with daprd or real VMs. The fix must pass phase 0's ID tests before others use the PoC. See [Known limitations](https://github.com/XavierGeerinck/dapr-proposals/blob/sandbox-building-block/20261029-BRCS-sandbox-building-block.md#known-limitations).
 
-## API sketch (alpha, HTTP and gRPC)
+## Phases
 
-- `POST /v1.0-alpha1/sandboxes/{component}/{id}/exec` runs a command. The first call for an
-  unknown ID activates it, from a warm pool, a snapshot restore or a boot.
-- `POST /v1.0-alpha1/sandboxes/{component}` creates a sandbox with an ID chosen by the sidecar.
-- `POST .../{id}/sessions`, `POST .../{id}/sessions/{sessionId}` and
-  `DELETE .../{id}/sessions/{sessionId}` handle long-lived processes.
-- `DELETE /v1.0-alpha1/sandboxes/{component}/{id}` releases a sandbox.
-- A target app ID reaches the sandboxes of a dedicated host app: the `dapr-app-id` header or
-  `appId` over HTTP, `app_id` over gRPC. On Kubernetes, only that app's pods run untrusted code.
-- An activation token makes a lost sandbox visible (410) rather than silently recreated.
+Each phase has its own gate, and a later phase never holds up an earlier one. See [Phase gates](https://github.com/XavierGeerinck/dapr-proposals/blob/sandbox-building-block/20261029-BRCS-sandbox-building-block.md#phase-gates).
 
-## Proof of concept
-
-**What was built**
-- `dapr/dapr` v1.19.0 plus 27 patches: 15 as measured, then 12 from a fix wave after the
-  final review (error paths and tests, not re-measured).
-- A microVM driver in Rust as a pluggable component: microsandbox 0.7.11, on KVM or
-  Hypervisor.framework.
-
-**What it measured.** On kind on a bare-metal Linux host with KVM, cross-pod, measured at the
-caller's sidecar, a new sandbox ID served from the warm pool ran `echo ok` at:
-- **p99 16.44 ms sequentially.** This covers the 482 of 500 requests the pool served; the other
-  18 needed a restore.
-- **p99 11.36 ms at 20 new sandboxes per second per host pod.** All from the pool, with 0 errors.
-
-Routing and activation took under 1 ms of the 7.18 ms median.
-
-**Where it gets slower**
-- At 40 new sandboxes per second per pod, 19.7% fell back to a restore. The warm-pool refill,
-  not Dapr, is the next bottleneck.
-- kind on macOS, under nested virtualization, failed the same gate because of the nested stack.
+0. **Move the PoC** to `dapr-sandbox`, and pass the ID tests for the bug fix. The PoC and the fix are built. The move is only designed.
+1. **GitHub runner** (designed): leases, jobs, outbound network under rules, and monitoring.
+2. **Dagger engine** (designed in outline): persistent sandboxes, disks and private endpoints.
+3. **Suspend and resume** (designed in outline): saving and resuming memory and disk.
 
 ## Questions for maintainers
 
-1. **Where it lives.** Should this live in the runtime, like Workflows, or as an app on Dapr
-   actors?
-2. **The ACL change.** The PoC changes the internal-actor ACL so that other apps in a namespace
-   can call a host's `dapr.internal.<ns>.<appID>.sandbox.*` types under mTLS. Is that
-   acceptable, and what owner binding should come with it?
-3. **Drivers.** Where should they live: `components-contrib`, or separate repositories?
-4. **Privileges.** On Kubernetes the driver container is privileged for `/dev/kvm` until there
-   is a KVM device plugin route. Is that acceptable for an alpha?
-
-## Links
-
-- **Proposal:** a dapr/proposals PR (not yet opened). Local draft:
-  `proposal/20261028-BRCS-sandbox-building-block.md`.
-- **Related:** dapr/dapr#9128 (multi-cluster). Cross-cluster sandboxes are future work.
+1. Does Sandbox belong in Dapr as a building block, and is this the right way to phase it?
+2. Are the cross-app access change and phase 1's new host-to-host route acceptable, subject to their security reviews?
+3. Where should pluggable drivers, including the Rust driver, be hosted and released?
+4. Is a privileged driver container acceptable during alpha? No phase covers replacing it.
+5. What does "global workflow state" mean in [dapr/dapr#10939](https://github.com/dapr/dapr/issues/10939)? This design needs actor state for leased and persistent sandboxes, but doesn't use workflow state.
+6. Are any open questions missing? Phase 1's gate needs answers to those it depends on.
