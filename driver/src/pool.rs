@@ -560,7 +560,7 @@ impl Pool {
     }
 
     async fn spawn_on_demand(self: Arc<Self>, mut tx: oneshot::Sender<Result<String, PoolError>>) {
-        // Wait for startup: leftovers must be gone (their names) and the
+        // Wait for startup: leftovers must have been reaped and the
         // template must exist. Only matters before the pool is ready. A
         // caller that goes away meanwhile frees its host slot at once.
         let mut stage_rx = self.stage.subscribe();

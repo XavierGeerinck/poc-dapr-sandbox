@@ -1059,18 +1059,30 @@ fn binary_rejects_unknown_arguments() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+/// Kills and reaps the process when dropped, also when a test panics.
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Starts the binary (with its in-memory backend) on `dir`.
-async fn start_binary(dir: &Path) -> (std::process::Child, SandboxClient<Channel>) {
+async fn start_binary(dir: &Path) -> (KillOnDrop, SandboxClient<Channel>) {
     let path = dir.join("microvm.sock");
-    let child = Command::new(BIN)
-        .arg("--socket")
-        .arg(&path)
-        .args(["--backend", "fake", "--state-dir"])
-        .arg(dir.join("state"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let child = KillOnDrop(
+        Command::new(BIN)
+            .arg("--socket")
+            .arg(&path)
+            .args(["--backend", "fake", "--state-dir"])
+            .arg(dir.join("state"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
     wait_for_socket(&path).await;
     (child, SandboxClient::new(connect(&path).await))
 }
@@ -1111,13 +1123,13 @@ async fn stale_id_is_unknown_after_process_restart(signal: &str) {
     let stale = acquire_when_ready(&mut client).await;
 
     let kill = Command::new("kill")
-        .args([signal, &child.id().to_string()])
+        .args([signal, &child.0.id().to_string()])
         .status()
         .unwrap();
     assert!(kill.success());
-    wait_exit(&mut child);
+    wait_exit(&mut child.0);
 
-    let (mut child, mut client) = start_binary(dir.path()).await;
+    let (_child, mut client) = start_binary(dir.path()).await;
     let new = acquire_when_ready(&mut client).await;
     let exec = |id: &str| SandboxExecRequest {
         instance_id: id.to_string(),
@@ -1129,8 +1141,6 @@ async fn stale_id_is_unknown_after_process_restart(signal: &str) {
     };
     let _ = client.release(req("microvm", release)).await;
     let new_exec = client.exec(req("microvm", exec(&new))).await;
-    let _ = child.kill();
-    let _ = child.wait();
 
     assert_ne!(stale, new, "instance ID reused");
     assert_eq!(stale_exec.unwrap_err().code(), Code::NotFound);

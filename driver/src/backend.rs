@@ -111,7 +111,8 @@ pub trait VmBackend: Send + Sync + 'static {
     async fn exec(&self, name: &str, spec: ExecSpec) -> Result<ExecResult>;
 
     /// Starts a long-running command with piped stdin and returns its
-    /// session ID (unique per VM).
+    /// session ID, which is never reused, including across driver restarts
+    /// (see [`crate::ids::SessionIds`]).
     async fn session_start(&self, name: &str, spec: ExecSpec) -> Result<String>;
 
     /// Writes `input` to the session's stdin and returns the output produced
